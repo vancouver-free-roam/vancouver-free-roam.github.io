@@ -2,12 +2,12 @@
 // harbour seals (curious heads + seals hauled out on the shore), great blue herons, bald eagles that snatch fish,
 // jumping salmon, messages in bottles… and, very rarely, something nobody can explain.
 import * as THREE from 'three';
-import { G, scene, R, pick, clamp, tapped } from './core.js';
+import { G, scene, camera, R, pick, clamp, tapped } from './core.js';
 import { isWater, heightAt, waterLevel } from './terrain.js';
 import { SPOTS } from './landmarks.js';
 import { discover, state, setWaypoint } from './missions.js';
 import { ui } from './ui.js';
-import { sfx } from './sound.js';
+import { sfx, swish } from './sound.js';
 import { softSpot } from './journal.js';
 
 // ---------- models (coloured parts merged into one geometry; forward = -z) ----------
@@ -49,7 +49,10 @@ function mk(...geos) { const g = new THREE.Group(); const parts = geos.map(k => 
 const puffMat = new THREE.MeshBasicMaterial({ color: 0xf2f6f8, transparent: true, opacity: 0.8, depthWrite: false, fog: true });
 const puffs = []; for (let i = 0; i < 60; i++) { const m = new THREE.Mesh(new THREE.SphereGeometry(1, 8, 6), puffMat.clone()); m.visible = false; scene.add(m); puffs.push({ m, life: 0 }); }
 function puff(x, y, z, size, vy, life = 1.2) { const p = puffs.find(p => p.life <= 0); if (!p) return; p.life = p.max = life; p.vy = vy; p.size = size; p.m.position.set(x, y, z); p.m.visible = true; }
-function splash(x, z, big) { for (let i = 0; i < (big ? 14 : 5); i++) puff(x + R(-1, 1) * (big ? 3 : 1), 0.3, z + R(-1, 1) * (big ? 3 : 1), big ? R(0.8, 1.8) : R(0.3, 0.6), R(2, big ? 9 : 4), R(0.8, 1.6)); sfx.splash?.(); }
+function splash(x, z, big) { for (let i = 0; i < (big ? 14 : 5); i++) puff(x + R(-1, 1) * (big ? 3 : 1), 0.3, z + R(-1, 1) * (big ? 3 : 1), big ? R(0.8, 1.8) : R(0.3, 0.6), R(2, big ? 9 : 4), R(0.8, 1.6));
+  // a soft splash that fades with distance (it used to be a full-volume bang for every jumping salmon in the bay)
+  const d = Math.hypot(x - camera.position.x, z - camera.position.z), far = big ? 260 : 70, v = (big ? 0.07 : 0.03) * (1 - d / far);
+  if (v > 0.004) swish(big ? 0.6 : 0.35, v, big ? 2200 : 3200); }
 function spout(x, z, tall) { for (let i = 0; i < (tall ? 9 : 5); i++) puff(x + R(-0.3, 0.3), 0.8 + i * (tall ? 0.6 : 0.35), z + R(-0.3, 0.3), tall ? R(0.4, 0.9) : R(0.25, 0.45), R(1.5, 3.5), R(1.4, 2.4)); }
 function updatePuffs(dt) { for (const p of puffs) if (p.life > 0) { p.life -= dt; const t = 1 - p.life / p.max; p.m.position.y += p.vy * dt; p.vy -= 6 * dt; p.m.scale.setScalar(p.size * (0.6 + t)); p.m.material.opacity = 0.75 * (1 - t); if (p.life <= 0) p.m.visible = false; } }
 
