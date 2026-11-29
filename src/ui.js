@@ -28,7 +28,7 @@ export function buildMaps() {
   const w = Math.round((CITY.x1 - CITY.x0) / CM), h = Math.round((CITY.z1 - CITY.z0) / CM);
   cityMap = document.createElement('canvas'); cityMap.width = w; cityMap.height = h; const g = cityMap.getContext('2d');
   const img = g.createImageData(w, h);
-  for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { const m = maskAt(CITY.x0 + i * CM, CITY.z0 + j * CM), k = (j * w + i) * 4; if (m === 0) { img.data[k] = 82; img.data[k + 1] = 150; img.data[k + 2] = 196; } else { img.data[k] = 232; img.data[k + 1] = 229; img.data[k + 2] = 222; } img.data[k + 3] = 255; }
+  for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { const m = maskAt(CITY.x0 + i * CM, CITY.z0 + j * CM), k = (j * w + i) * 4; if (m === 0 || m === 2) { img.data[k] = 82; img.data[k + 1] = 150; img.data[k + 2] = 196; } else { img.data[k] = 232; img.data[k + 1] = 229; img.data[k + 2] = 222; } img.data[k + 3] = 255; }
   g.putImageData(img, 0, 0);
   const P = (x, z) => [(x - CITY.x0) / CM, (z - CITY.z0) / CM];
   const poly = (p, close) => { g.beginPath(); for (let i = 0; i < p.length; i += 2) { const [X, Z] = P(p[i], p[i + 1]); i ? g.lineTo(X, Z) : g.moveTo(X, Z); } if (close) g.closePath(); };
