@@ -350,19 +350,19 @@ function trimAtJunctions(r, pts) {
 // Wild mountain trails and engineered (fx) / bridge / ramp paths keep their old heights.
 const PSTEP = 2, pathProf = new Map();
 const smoothPath = r => r.t >= 7 && !r.b && !r.fx && !r.ramp && !(r.t !== 8 && r.rg && townDensity(NX(r.p[0]), NZ(r.p[0])) < 0.004);
-const pathEnv = new Map(), _pn = [];
+const pathEnv = new Map(), _pn = [], isSeawall = q => q.n !== undefined && /seawall/i.test(M.names[q.n]);
 function pathProfile(ri) {
   let P = pathProf.get(ri); if (P) return P;
   // side-by-side paths (the seawall's bike lane + walking lane) share the highest ground of both, so they come out level with each other
-  const E = pathEnvelope(ri), r = M.roads[ri], hw = r.w / 2, g = Array.from(E.g), n = g.length;
+  const E = pathEnvelope(ri), r = M.roads[ri], sea = isSeawall(r), hw = r.w / 2, g = Array.from(E.g), n = g.length; let seaN = false;
   for (let k = 0; k < n; k++) {
-    for (const e of roadGrid.near(E.x[k], E.z[k], hw + 4, _pn)) {
-      if (e.r === ri) continue; const q = M.roads[e.r]; if (!(q.sm ?? (q.sm = smoothPath(q)))) continue;
+    for (const e of roadGrid.near(E.x[k], E.z[k], hw + 7, _pn)) {
+      if (e.r === ri) continue; const q = M.roads[e.r]; if (!(q.sm ?? (q.sm = smoothPath(q)))) continue; const sw = sea || isSeawall(q);   // an unnamed lane beside the Seawall counts too
       const ax = NX(e.a), az = NZ(e.a), dx = NX(e.b) - ax, dz = NZ(e.b) - az, L2 = dx * dx + dz * dz || 1, t = clamp(((E.x[k] - ax) * dx + (E.z[k] - az) * dz) / L2, 0, 1);
-      if (Math.hypot(E.x[k] - ax - dx * t, E.z[k] - az - dz * t) > hw + q.w / 2 + 1.5) continue;
+      if (Math.hypot(E.x[k] - ax - dx * t, E.z[k] - az - dz * t) > hw + q.w / 2 + (sw ? 3.5 : 1.5)) continue;
       const B = pathEnvelope(e.r), f = clamp(e.s0 + t * e.len, 0, B.L) / PSTEP, i = Math.min(Math.floor(f), B.g.length - 2);
       const bg = B.g[i] + (B.g[i + 1] - B.g[i]) * (f - i);
-      if (bg < E.c[k] + 1.8) g[k] = Math.max(g[k], bg);   // not a trail on the cliff above you
+      if (bg < E.c[k] + (sw ? 3.2 : 1.8)) { g[k] = Math.max(g[k], bg); if (sw) seaN = true; }   // not a trail on the cliff above you (the seawall's two lanes always end up level: the data smears the cliffs behind them)
 
     }
   }
@@ -370,7 +370,7 @@ function pathProfile(ri) {
   let y = dil.map((_, k) => { let m = 1e9; for (let j = Math.max(0, k - W); j <= Math.min(n - 1, k + W); j++) m = Math.min(m, dil[j]); return Math.min(m, g[k] + 1.0); });
   for (let it = 0; it < 6; it++) {   // smooth, but never (more than a few cm) below the ground
     const A = 3, s = y.map((_, k) => { let t = 0, c = 0; for (let j = Math.max(0, k - A); j <= Math.min(n - 1, k + A); j++) { t += y[j]; c++; } return t / c; });
-    y = s.map((v, k) => Math.min(E.c[k] + 2.2, Math.max(v, g[k] - (it === 5 ? 0.06 : 0))));   // and never more than 2.2 m over it (feet / wheels let go at 3 m)
+    y = s.map((v, k) => Math.min(E.c[k] + (sea || seaN ? 3.4 : 2.2), Math.max(v, g[k] - (it === 5 ? 0.06 : 0))));   // and never more than 2.2 m over it (3.4 on the seawall; feet / wheels let go at 3.7 m)
   }
   P = { y: Float32Array.from(y), L: E.L }; pathProf.set(ri, P); return P;
 }
@@ -411,7 +411,7 @@ export function pavedY(x, z) {
     const hw = r.w / 2, side = hasWalk(r); if (d > hw + (side ? 2.6 : 0.3)) continue;
     if (r.sm ?? (r.sm = smoothPath(r))) {   // level, smoothed path (the part inside a street's strip isn't drawn: don't stand on it)
       const y = profAt(pathProfile(e.r), e.s0 + t * e.len) + 0.14 + (e.r % 9) * 0.004;
-      const gy = groundY(x, z); if (y > gy + 2.9 || (y > gy + 0.45 && inStreet(x, z, hw))) continue;   // (the edge of a higher lane beside yours)
+      const gy = groundY(x, z); if (y > gy + 3.6 || (y > gy + 0.45 && inStreet(x, z, hw))) continue;   // (the edge of a higher lane beside yours)
       if (best === null || y > best) best = y; continue;
     }
     const y = (r.fx ? Math.max(nodeY[e.a] + (nodeY[e.b] - nodeY[e.a]) * t, groundY(x, z)) : groundY(x, z) + rampOff(r, e.s0 + t * e.len)) + (r.t <= 4 ? 0.26 : r.t <= 6 ? 0.22 : 0.14) + (e.r % 9) * 0.004 + (d > hw ? CURB : 0);
@@ -421,7 +421,7 @@ export function pavedY(x, z) {
   return onRoad !== null ? onRoad : best;
 }
 // where feet / wheels should be: the drawn pavement if you're on one (and it's not far above), else the ground or deck
-export function walkY(x, z, curY = 1e9) { const s = surfaceY(x, z, curY), p = pavedY(x, z); return p !== null && p > s && (p < s + 3 || p < groundY(x, z) + 1.2) ? p : s; }   // a street drawn on low land the water mask calls "sea" still holds you up
+export function walkY(x, z, curY = 1e9) { const s = surfaceY(x, z, curY), p = pavedY(x, z); return p !== null && p > s && (p < s + 3.7 || p < groundY(x, z) + 1.2) ? p : s; }   // a street drawn on low land the water mask calls "sea" still holds you up
 const _is = [];
 function inStreet(x, z, pad) {   // inside a ground-level street's road + generated sidewalk?
   for (const e of roadGrid.near(x, z, 6, _is)) {

@@ -5,7 +5,8 @@ import * as THREE from 'three';
 import { G, scene, std, canvasTex, pick, R } from './core.js';
 import { groundY, isWater, WATER_T, townDensity, CITY } from './terrain.js';
 import { Crowd, newLook } from './people.js';
-import { pavedY } from './city.js';
+import { pavedY, addFlatSurface } from './city.js';
+const APRON = new Set();   // apron strips already registered as walkable (the wall mesh is rebuilt as you move)
 
 const M = window.MAP, RAD = 650;
 // ---------- seawall ----------
@@ -27,8 +28,8 @@ const foamMat = new THREE.MeshBasicMaterial({ map: foamTex, transparent: true, d
 let wallMesh = null, capMesh = null, foamMesh = null, at = null;
 let beachGrid = null;
 function onBeach(x, z) {
-  if (!beachGrid) { beachGrid = new Map(); for (const a of M.areas) { if (a.line || (a.k !== 'beach' && a.k !== 'rock')) continue; let x0 = 1e9, z0 = 1e9, x1 = -1e9, z1 = -1e9; for (let i = 0; i < a.p.length; i += 2) { x0 = Math.min(x0, a.p[i]); x1 = Math.max(x1, a.p[i]); z0 = Math.min(z0, a.p[i + 1]); z1 = Math.max(z1, a.p[i + 1]); } for (let i = Math.floor((x0 - 20) / 100); i <= Math.floor((x1 + 20) / 100); i++) for (let j = Math.floor((z0 - 20) / 100); j <= Math.floor((z1 + 20) / 100); j++) { const k = i * 100003 + j; if (!beachGrid.has(k)) beachGrid.set(k, []); beachGrid.get(k).push(a.p); } } }
-  for (const p of beachGrid.get(Math.floor(x / 100) * 100003 + Math.floor(z / 100)) || []) { let c = false; for (let i = 0, j = p.length - 2; i < p.length; j = i, i += 2) if (((p[i + 1] > z) !== (p[j + 1] > z)) && x < (p[j] - p[i]) * (z - p[i + 1]) / (p[j + 1] - p[i + 1]) + p[i]) c = !c; if (c) return true; }
+  if (!beachGrid) { beachGrid = new Map(); for (const a of M.areas) { if (a.line || (a.k !== 'beach' && a.k !== 'rock')) continue; let x0 = 1e9, z0 = 1e9, x1 = -1e9, z1 = -1e9; for (let i = 0; i < a.p.length; i += 2) { x0 = Math.min(x0, a.p[i]); x1 = Math.max(x1, a.p[i]); z0 = Math.min(z0, a.p[i + 1]); z1 = Math.max(z1, a.p[i + 1]); } for (let i = Math.floor((x0 - 20) / 100); i <= Math.floor((x1 + 20) / 100); i++) for (let j = Math.floor((z0 - 20) / 100); j <= Math.floor((z1 + 20) / 100); j++) { const k = i * 100003 + j; if (!beachGrid.has(k)) beachGrid.set(k, []); beachGrid.get(k).push({ p: a.p, kind: a.k }); } } }
+  for (const { p, kind } of beachGrid.get(Math.floor(x / 100) * 100003 + Math.floor(z / 100)) || []) { let c = false; for (let i = 0, j = p.length - 2; i < p.length; j = i, i += 2) if (((p[i + 1] > z) !== (p[j + 1] > z)) && x < (p[j] - p[i]) * (z - p[i + 1]) / (p[j + 1] - p[i + 1]) + p[i]) c = !c; if (c) return kind; }
   return false;
 }
 const urban = (x, z) => (x > CITY.x0 && x < CITY.x1 && z > CITY.z0 && z < CITY.z1) || townDensity(x, z) > 0.004;
@@ -47,25 +48,34 @@ function buildWall(px, pz) {
         const x0 = ax + ux * L * k / n, z0 = az + uz * L * k / n, x1 = ax + ux * L * (k + 1) / n, z1 = az + uz * L * (k + 1) / n, mx = (x0 + x1) / 2, mz = (z0 + z1) / 2;
         let nx = -uz, nz = ux; if (isWater(mx - nx * 4, mz - nz * 4) && !isWater(mx + nx * 4, mz + nz * 4)) { nx = -nx; nz = -nz; }   // n points to the water
         if (!isWater(mx + nx * 5, mz + nz * 5) || isWater(mx - nx * 4, mz - nz * 4)) { run++; continue; }
-        if (!urban(mx, mz) || onBeach(mx - nx * 3, mz - nz * 3)) { run++; continue; }
+        const ob = onBeach(mx - nx * 3, mz - nz * 3); if (!urban(mx, mz) || ob === 'beach') { run++; continue; }   // rocky shore: only where the seawall path runs behind it (below)
         // the drawn ground often reaches a few metres past the map's coastline: slide the wall out to the real water's edge
         const edge = (x, z) => { let o = 0; while (o < 30 && groundY(x + nx * o, z + nz * o) > 0.2) o += 1.5; return o; };
         const o0 = edge(x0, z0), o1 = edge(x1, z1), om = (o0 + o1) / 2, d = L / n;
         // the cap sits flush with the promenade behind it (the level seawall path), else just above the ground
-        let pv = null; for (const back of [2.5, 5, 8]) { const p = pavedY(mx + nx * (om - back), mz + nz * (om - back)); if (p !== null) { pv = p; break; } }
-        const want = pv !== null ? pv - 0.1 : groundY(mx + nx * (om - 2.5), mz + nz * (om - 2.5)) + 0.45;
-        segs.push({ run, want, x0, z0, x1, z1, nx, nz, o0, o1, u0: (k * d) / 4, u1: ((k + 1) * d) / 4 });
+        // walk inland from the wall to the promenade path: the strip in between becomes a level apron (no gap)
+        // a seawall often has a bike lane AND a walking lane side by side (city.js levels them): reach under both, at the nearest one's height
+        let pv = null, din = 0, d0 = 0, gap = 0;
+        for (let b = 0.5; b <= 22; b += 0.5) { const p = pavedY(mx + nx * (om - b), mz + nz * (om - b)); if (p !== null && (pv === null || Math.abs(p - pv) < 0.6)) { if (pv === null) { pv = p; d0 = b; } din = b; gap = 0; } else if (pv !== null && (gap += 0.5) > 4.5) break; }
+        const want = pv !== null ? pv - 0.12 : groundY(mx + nx * (om - 2.5), mz + nz * (om - 2.5)) + 0.45;
+        if (ob && pv === null) { run++; continue; }
+        segs.push({ run, want, pv, din, d0, x0, z0, x1, z1, nx, nz, o0, o1, u0: (k * d) / 4, u1: ((k + 1) * d) / 4 });
       }
     }
     // smooth the cap height along the shore (±5 pieces ≈ ±15 m) so it runs level like the real granite wall
     for (let a = 0; a < segs.length; a++) {
       let t = 0, c = 0; for (let b = Math.max(0, a - 5); b <= Math.min(segs.length - 1, a + 5); b++) if (segs[b].run === segs[a].run) { t += segs[b].want; c++; }
-      const { x0, z0, x1, z1, nx, nz, o0, o1, u0, u1 } = segs[a], top = Math.max(0.95, Math.min(4.5, t / c));
+      const { x0, z0, x1, z1, nx, nz, o0, o1, u0, u1, pv, d0 } = segs[a];
+      // with a path behind it the cap is exactly at the path's height (the path is already smooth); else the smoothed ground
+      const top = pv !== null ? Math.max(0.95, Math.min(9, pv - 0.12)) : Math.max(0.95, Math.min(4.5, t / c));
+      let din = 0.7; if (pv !== null) for (let b = Math.max(0, a - 1); b <= Math.min(segs.length - 1, a + 1); b++) if (segs[b].run === segs[a].run && segs[b].pv !== null) din = Math.max(din, segs[b].din + 0.6);   // reach a little under the path
       {
         const X0 = x0 + nx * o0, Z0 = z0 + nz * o0, X1 = x1 + nx * o1, Z1 = z1 + nz * o1;
+        const I0x = X0 - nx * din, I0z = Z0 - nz * din, I1x = X1 - nx * din, I1z = Z1 - nz * din;
+        const fw = din + 0.3; if (pv !== null) { const key = Math.round(X0 * 4) + ',' + Math.round(Z0 * 4); if (!APRON.has(key)) { APRON.add(key); addFlatSurface([X0, Z0, X1, Z1, X1 - nx * fw, Z1 - nz * fw, X0 - nx * fw, Z0 - nz * fw], top - 0.03); } }   // walkable from the wall across both lanes, a 15 cm curb under the paths (the lanes always show on top)
         quad(W, [X0, -2.5, Z0], [X1, -2.5, Z1], [X1, top, Z1], [X0, top, Z0], u0, u1, 0, (top + 2.5) / 4);
-        quad(C, [X0, top + 0.12, Z0], [X1, top + 0.12, Z1], [X1 - nx * 0.7, top + 0.12, Z1 - nz * 0.7], [X0 - nx * 0.7, top + 0.12, Z0 - nz * 0.7], 0, 1, 0, 1);
-        quad(C, [X0 + nx * 0.05, top - 0.15, Z0 + nz * 0.05], [X1 + nx * 0.05, top - 0.15, Z1 + nz * 0.05], [X1 + nx * 0.05, top + 0.12, Z1 + nz * 0.05], [X0 + nx * 0.05, top + 0.12, Z0 + nz * 0.05], 0, 1, 0, 1);
+        quad(C, [X0, top - 0.03, Z0], [X1, top - 0.03, Z1], [I1x, top - 0.03, I1z], [I0x, top - 0.03, I0z], 0, 1, 0, 1);
+        quad(C, [X0 + nx * 0.05, top - 0.15, Z0 + nz * 0.05], [X1 + nx * 0.05, top - 0.15, Z1 + nz * 0.05], [X1 + nx * 0.05, top - 0.03, Z1 + nz * 0.05], [X0 + nx * 0.05, top - 0.03, Z0 + nz * 0.05], 0, 1, 0, 1);
         quad(F, [X0 + nx * 0.05, 0.04, Z0 + nz * 0.05], [X1 + nx * 0.05, 0.04, Z1 + nz * 0.05], [X1 + nx * 1.6, 0.04, Z1 + nz * 1.6], [X0 + nx * 1.6, 0.04, Z0 + nz * 1.6], u0, u1, 0, 1);
       }
     }
