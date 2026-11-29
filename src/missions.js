@@ -20,6 +20,7 @@ import { snowFunPrompt } from './snowfun.js';
 import { slopesPrompt } from './slopes.js';
 import { activityPrompt } from './activities.js';
 import { qePrompt } from './qepark.js';
+import { alpinePrompt } from './alpine.js';
 import { trailsPrompt } from './trails.js';
 import { minigamePrompt } from './minigames.js';
 import { boatPrompt } from './boats.js';
@@ -959,6 +960,21 @@ export const SECRETS = [
   ['pal', 'Licensed', 'You passed the firearms safety course and got your PAL.'],
   ['firsthunt', 'Clean, Legal Harvest', 'A legal hunt: licence, tag, season, the right animal. Meat to the food bank.'],
   ['collared', 'Wildlife Biologist', 'You darted an animal and fitted a research GPS collar.'],
+  ['panoramaridge', 'Top of Panorama Ridge', 'You stood above Garibaldi Lake on the most famous viewpoint in BC hiking.'],
+  ['blacktusk', 'Landing Place of the Thunderbird', 'You reached the Black Tusk, the lava core of an ancient volcano.'],
+  ['garibaldilake', 'Garibaldi Lake', 'You made it to the turquoise lake behind The Barrier.'],
+  ['thebarrier', 'Do Not Linger', 'You looked up at The Barrier, the crumbling lava wall that holds back a lake.'],
+  ['battleship', 'Battleship Islands', 'You found the little rocky fleet in Garibaldi Lake.'],
+  ['taylormeadows', 'Wildflower Season', 'You walked through Taylor Meadows.'],
+  ['joffrelower', 'Lower Joffre Lake', 'The first of three turquoise lakes.'],
+  ['joffremiddle', 'The Log Jam', 'You reached Middle Joffre Lake and its famous log jam.'],
+  ['joffreupper', 'Under the Glacier', 'You hiked to Upper Joffre Lake, below the Matier Glacier.'],
+  ['hollowayfalls', 'Holloway Falls', 'You felt the spray of the falls between the Joffre lakes.'],
+  ['whiskeyjack', 'Bird in the Hand', 'A Canada jay landed on your hand (and maybe took your snack).'],
+  ['marmotchorus', 'Marmot Chorus', 'A whole slope of hoary marmots whistled at you.'],
+  ['wolverine', 'Ghost of the Mountains', 'You saw a wolverine: most hikers never do.'],
+  ['aurora', 'Northern Lights', 'The aurora danced over the mountains.'],
+  ['daypass', 'Good Hiker', 'You had your BC Parks day-use pass when the ranger asked.'],
   ['bearspray', 'Spray, Don\'t Pray', 'You stopped a bear with bear spray: the thing that really works.'],
   ['drencher', 'Summer Hero', 'You soaked a stranger on a hot day and they LOVED it.'],
   ['armory', 'First Purchase', 'You bought your first gun at a real gun counter.'],
@@ -1050,6 +1066,7 @@ export function updateMissions(dt) {
   if (!prompt) prompt = liftPrompt(player);
   if (!prompt) prompt = transitPrompt(player);
   if (!prompt) prompt = gunPrompt(player);   // guns.js: downed animals, hidden finds, gun shop + range desk
+  if (!prompt) prompt = alpinePrompt(player);   // Garibaldi / Joffre: day-use pass board, whiskeyjacks (alpine.js)
   if (!prompt) prompt = faunaPrompt(player);   // wildlife: make noise at a bear, watch an animal, eat ripe berries (fauna.js / flora.js)
   if (!prompt) prompt = minigamePrompt(player);   // before shops: the pub chalkboards sit right outside pubs that sell pints
   if (!prompt) prompt = qePrompt(player);   // Queen Elizabeth Park coin binoculars

@@ -4,7 +4,7 @@
 //  - riding one tells you which run you're on; NPC skiers (skiers.js) ride the runs instead of random slopes
 import * as THREE from 'three';
 import { G, scene, canvasTex, std } from './core.js';
-import { groundY, heightAt, SNOW_U, setPisteFilter } from './terrain.js';
+import { groundY, heightAt, SNOW_U, setPisteFilter, PARK_GLSL } from './terrain.js';
 import { ui } from './ui.js';
 
 const M = window.MAP;
@@ -29,8 +29,8 @@ const groomMat = new THREE.MeshStandardMaterial({ color: '#f4f7fb', roughness: 0
 groomMat.onBeforeCompile = sh => {
   sh.uniforms.uSnowLine = SNOW_U.line; sh.uniforms.uCitySnow = SNOW_U.city;
   sh.vertexShader = 'varying vec3 vPw; attribute float aAlong;\nvarying float vAlong;\n' + sh.vertexShader.replace('#include <project_vertex>', '#include <project_vertex>\n vPw = (modelMatrix * vec4(transformed, 1.0)).xyz; vAlong = aAlong;');
-  sh.fragmentShader = 'varying vec3 vPw; varying float vAlong; uniform float uSnowLine; uniform float uCitySnow;\n' + sh.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
-    { float s = smoothstep(uSnowLine - 30.0, uSnowLine + 60.0, vPw.y); if (s < 0.5) discard;
+  sh.fragmentShader = 'varying vec3 vPw; varying float vAlong; uniform float uSnowLine; uniform float uCitySnow;\n' + PARK_GLSL + sh.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
+    { float s = smoothstep(parkSnow(vPw, uSnowLine) - 30.0, parkSnow(vPw, uSnowLine) + 60.0, vPw.y); if (s < 0.5) discard;
       float fw = fwidth(vAlong), near = 1.0 - smoothstep(0.08, 0.6, fw);
       float cord = 0.5 + 0.5 * sin(vAlong * 6.2832 / 0.12);   // corduroy ridges every 12 cm
       diffuseColor.rgb *= 1.0 - 0.06 * cord * near; }`);

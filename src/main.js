@@ -27,6 +27,7 @@ import { updateSocial } from './social.js';
 import { initStorefronts, updateStorefronts } from './storefronts.js';
 import { initDetails, updateDetails, artCamera } from './details.js';
 import { initQEPark, updateQEPark, qeCamera } from './qepark.js';
+import { initAlpine, updateAlpine } from './alpine.js';
 import { initSkyline, updateSkyline } from './skyline.js';
 import { updateTreeSeason } from './treeseason.js';
 import { initBeaches, updateBeaches } from './beaches.js';
@@ -82,7 +83,7 @@ async function load() {
   await progress('Building 38,000 real buildings and 32,000 streets… (this takes a moment)', 0.3);
   initCity((m, f) => { steps.push([m, f]); });
   await progress('Building landmarks…', 0.82);
-  buildLandmarks(); initSkyline(); initBeaches(); initDistricts(); initLifts(); initPeople(); initAnimals(); placeFixedVehicles(); buildAirport(); initTransit(); initShops(); initStorefronts(); initDetails(); initQEPark(); initSnowFun(player); initPistes(); initTrails(player); initSlopes(player); initSkiers(); initStreetLife(); initBeachLife(); initActivities(player); initMinigames(player); initIsland(); initShips(); initBoats(); initAirTraffic(); initRichmond(); initDtes(); initRamps(); setDiscover(discoverSecret); initSeasons(); initWeather(); initCityLife(player, discoverSecret); initGarage(player, discoverSecret); initPaint(player, discoverSecret); initCityEvents(discoverSecret); initAdverts(); initGuns(player);
+  buildLandmarks(); initSkyline(); initBeaches(); initDistricts(); initLifts(); initPeople(); initAnimals(); placeFixedVehicles(); buildAirport(); initTransit(); initShops(); initStorefronts(); initDetails(); initQEPark(); initSnowFun(player); initPistes(); initTrails(player); initSlopes(player); initSkiers(); initStreetLife(); initBeachLife(); initActivities(player); initMinigames(player); initIsland(); initShips(); initBoats(); initAirTraffic(); initRichmond(); initDtes(); initRamps(); setDiscover(discoverSecret); initSeasons(); initWeather(); initCityLife(player, discoverSecret); initGarage(player, discoverSecret); initPaint(player, discoverSecret); initCityEvents(discoverSecret); initAdverts(); initGuns(player); initAlpine(player);
   await progress('Drawing the maps…', 0.9);
   buildMaps();
   await progress('Ready!', 1);
@@ -258,6 +259,8 @@ document.querySelectorAll('#phone .tabs button').forEach(b => b.onclick = () => 
 
 // ---------- place names ----------
 const AREAS = [
+  [49.9754, -123.0427, 500, 'The Black Tusk'], [49.9541, -123.0139, 600, 'Panorama Ridge'], [49.9526, -123.0738, 800, 'Taylor Meadows'], [49.9583, -123.1211, 300, 'Rubble Creek trailhead'], [49.9405, -123.0330, 2600, 'Garibaldi Lake'], [49.9958, -122.9976, 900, 'Helm Creek'], [49.9200, -122.9700, 6000, 'Garibaldi Provincial Park'],
+  [50.3665, -122.4964, 450, 'Lower Joffre Lake'], [50.3513, -122.4830, 400, 'Middle Joffre Lake'], [50.3468, -122.4770, 600, 'Upper Joffre Lake'], [50.3350, -122.4565, 1500, 'Matier Glacier'], [50.3547, -122.4866, 4500, 'Joffre Lakes Provincial Park'],
   [49.2805, -123.1000, 260, 'Chinatown'], [49.2840, -123.1075, 280, 'Gastown'], [49.2745, -123.1210, 350, 'Yaletown'], [49.2850, -123.1350, 600, 'West End'],
   [49.2905, -123.1230, 380, 'Coal Harbour'], [49.2712, -123.1342, 250, 'Granville Island'], [49.2690, -123.1600, 900, 'Kitsilano'], [49.2640, -123.1300, 800, 'Fairview'],
   [49.2635, -123.0960, 800, 'Mount Pleasant'], [49.2770, -123.0850, 700, 'Strathcona'], [49.2810, -123.0580, 900, 'East Vancouver'], [49.2823, -123.0390, 400, 'Hastings Park / Playland'],
@@ -295,7 +298,7 @@ function autosave(manual = false) {
   if (manual) ui.toast(ok ? '💾 Game saved' : '⚠️ Could not save', ok ? '' : 'Your browser blocked saving (private window?)', 1800);
 }
 addEventListener('beforeunload', () => autosave());
-const TRAVEL = [['🏙️ Downtown (Canada Place)', 49.2875, -123.1125], ['🚠 Grouse Mountain base', 49.3712, -123.0985], ['🍩 Deep Cove', 49.3285, -122.9485], ['🏂 Cypress Mountain', 49.3960, -123.2040], ['⛴️ Horseshoe Bay', 49.3765, -123.2715], ['🧗 Squamish (Stawamus Chief)', 49.6775, -123.1550], ['⛷️ Whistler Village', 50.1160, -122.9540], ['🏔️ Whistler Roundhouse (top of the gondola)', 50.0645, -122.9475], ['✈️ YVR Airport (South Terminal planes)', 49.1874, -123.1715], ['🛫 YVR Airport (main terminal)', 49.1952, -123.1770],
+const TRAVEL = [['🏙️ Downtown (Canada Place)', 49.2875, -123.1125], ['🚠 Grouse Mountain base', 49.3712, -123.0985], ['🍩 Deep Cove', 49.3285, -122.9485], ['🏂 Cypress Mountain', 49.3960, -123.2040], ['⛴️ Horseshoe Bay', 49.3765, -123.2715], ['🧗 Squamish (Stawamus Chief)', 49.6775, -123.1550], ['⛷️ Whistler Village', 50.1160, -122.9540], ['🏔️ Whistler Roundhouse (top of the gondola)', 50.0645, -122.9475], ['🥾 Garibaldi Lake trailhead (Rubble Creek)', 49.9582, -123.1208], ['💎 Joffre Lakes trailhead (Duffey Lake Rd)', 50.3695, -122.4988], ['✈️ YVR Airport (South Terminal planes)', 49.1874, -123.1715], ['🛫 YVR Airport (main terminal)', 49.1952, -123.1770],
   ['⛴️ Ferry to Victoria (Swartz Bay)', 48.6870, -123.4060, 'The BC Fairies ferry through Active Pass. You saw a seal, ate a Sunshine Breakfast and lost your car keys.'],
   ['⛴️ Ferry to Nanaimo (Departure Bay)', 49.1925, -123.9590, 'The BC Fairies ferry from Horseshoe Bay. Someone’s dog barked at the ocean for 95 minutes.'],
   ['🛩️ Harbour Err seaplane to downtown Victoria', 48.4213, -123.3690, 'A wobbly 35 minutes in a floatplane. You land right in the Inner Harbour, by the Parliament Buildings.'],
@@ -338,7 +341,7 @@ function loop(now, manual) {
   __mark('updateNightLights(play');
     updateStorefronts(player);
   __mark('updateStorefronts(play');
-    updateDetails(player); updateQEPark(dt, player); updateSkyline(dt, player); updateTreeSeason(dt, player); updateBeaches(dt, player); updateDistricts(dt, player);
+    updateDetails(player); updateQEPark(dt, player); updateSkyline(dt, player); updateTreeSeason(dt, player); updateBeaches(dt, player); updateDistricts(dt, player); updateAlpine(dt);
   __mark('updateDetails(player);');
     updateSnowFun(dt, player); updateSlopes(dt, player); updatePistes(dt, player); updateTrails(dt, player); updateWaterfront(dt, player); updateSkiers(dt, player); updateStreetLife(player.x, player.z); updateBeachLife(dt, player); updateActivities(dt, player); updateMinigames(dt, player); updateHouseDetail(player.x, player.z);
   __mark('updateSnowFun(dt, play');

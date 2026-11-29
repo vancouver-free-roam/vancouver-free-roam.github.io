@@ -3,6 +3,8 @@ import * as THREE from 'three';
 import { G, scene, renderer, camera, inPoly, clamp, smooth, vnoise, hash2, toXZ, canvasTex, depthBias, SKY_LOOK } from './core.js';
 import { SPECIES_GEO, makeFoliageMat, NearRing, FOL, fernGeo, shrubGeo, logGeo, stumpGeo } from './trees.js';
 import { PARKDATA } from './parkdata.js';
+import './alpineinject.js';   // (adds the Garibaldi/Joffre trails to window.MAP before city.js reads it)
+import { ALPINE } from './alpinedata.js';
 
 // ---------- elevation data ----------
 const decode = D => { const s = atob(D.b64); const u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); D.arr = new Int16Array(u.buffer); return D; };
@@ -14,7 +16,18 @@ function sampleDem(D, x, z) {
   const tx = fx - i, tz = fz - j, k = j * D.w + i, A = D.arr;
   return ((A[k] * (1 - tx) + A[k + 1] * tx) * (1 - tz) + (A[k + D.w] * (1 - tx) + A[k + D.w + 1] * tx) * tz) * D.scale;
 }
-function demRaw(x, z) { return sampleDem(D, x, z) ?? (D4 && sampleDem(D4, x, z)) ?? sampleDem(D2, x, z) ?? (D3 && sampleDem(D3, x, z)) ?? -20; }
+// Garibaldi Lake / Black Tusk and Joffre Lakes (2026-11-29): 20 m grids from z13 tiles (tools/fetch-alpine.mjs). Near their
+// edges they blend into the coarser grid outside, so there is no step.
+const DG = decode(ALPINE.dem.gari), DJ = decode(ALPINE.dem.joffre);
+const rectOf = D => ({ x0: D.x0, z0: D.z0, x1: D.x0 + (D.w - 1) * D.step, z1: D.z0 + (D.h - 1) * D.step });
+export const GARI_RECT = rectOf(DG), JOFFRE_RECT = rectOf(DJ);
+function outer(x, z) { return sampleDem(D2, x, z) ?? (D3 && sampleDem(D3, x, z)) ?? -20; }
+function alpineDem(A, R, x, z) {
+  const h = sampleDem(A, x, z); if (h === null) return null;
+  const e = Math.min(x - R.x0, R.x1 - x, z - R.z0, R.z1 - z); if (e > 400) return h;
+  return outer(x, z) + (h - outer(x, z)) * smooth(0, 400, e);
+}
+function demRaw(x, z) { return sampleDem(D, x, z) ?? (D4 && sampleDem(D4, x, z)) ?? alpineDem(DG, GARI_RECT, x, z) ?? alpineDem(DJ, JOFFRE_RECT, x, z) ?? outer(x, z); }
 // Queen Elizabeth Park's two quarry gardens are old basalt quarries, sunk into Little Mountain. The 20 m survey data smooths
 // them away, so dig them back in: inside each OSM garden outline the ground drops to a floor below the lowest rim point
 // (cliff faces + plants are added by qepark.js). QUARRIES is shared with qepark.js.
@@ -31,7 +44,8 @@ function demH(x, z) {
     const s = smooth(0, Q.edge, edgeDist(Q.p, x, z)), fl = Q.floor + (vnoise(x * 0.08, z * 0.08) - 0.5) * 1.2;
     h = h + (Math.min(h, fl) - h) * s;
   }
-  return h;
+  h = pondCarve(x, z, h);
+  return alpineCarve(x, z, h);
 }
 export const DEM_RECT = { x0: D.x0, z0: D.z0, x1: D.x0 + (D.w - 1) * D.step, z1: D.z0 + (D.h - 1) * D.step };
 export const DEM2_RECT = { x0: D2.x0, z0: D2.z0, x1: D2.x0 + (D2.w - 1) * D2.step, z1: D2.z0 + (D2.h - 1) * D2.step };
@@ -44,6 +58,64 @@ export const lakes = (window.MAP.lakes || []).map(l => {
   let x0 = 1e9, z0 = 1e9, x1 = -1e9, z1 = -1e9; for (let i = 0; i < l.p.length; i += 2) { x0 = Math.min(x0, l.p[i]); x1 = Math.max(x1, l.p[i]); z0 = Math.min(z0, l.p[i + 1]); z1 = Math.max(z1, l.p[i + 1]); }
   return { ...l, x0, z0, x1, z1, name: l.n >= 0 ? window.MAP.names[l.n] : '' };
 });
+// ---------- Garibaldi + Joffre (2026-11-29): glacial lakes, glaciers, scree, the Black Tusk ----------
+export const inAlpine = (x, z) => inRect(GARI_RECT, x, z) || inRect(JOFFRE_RECT, x, z);
+// every lake in the two parks (Garibaldi Lake & co. from map.js, plus the ones map.js doesn't have: Middle + Upper Joffre,
+// tarns): the level = a low point of the ground along the shore in the new 20 m data, then the bed is dug in (deeper for
+// bigger lakes) so the water has a real basin
+const ALP = { lakes: [], grid: new Map() };
+const parkLakes = lakes.filter(l => inAlpine(l.p[0], l.p[1])); lakes.splice(0, lakes.length, ...lakes.filter(l => !inAlpine(l.p[0], l.p[1])));
+for (const L of [...parkLakes.map(l => ({ p: l.p, n: l.name, map: l })), ...ALPINE.lakes]) {
+  const p = L.p; let x0 = 1e9, z0 = 1e9, x1 = -1e9, z1 = -1e9, ar = 0;
+  for (let i = 0, j = p.length - 2; i < p.length; j = i, i += 2) { x0 = Math.min(x0, p[i]); x1 = Math.max(x1, p[i]); z0 = Math.min(z0, p[i + 1]); z1 = Math.max(z1, p[i + 1]); ar += (p[j] - p[i]) * (p[j + 1] + p[i + 1]); }
+  ar = Math.abs(ar / 2); if (ar < 250) continue;
+  const hs = []; for (let i = 0; i < p.length; i += 2) { const j = (i + 2) % p.length, L2 = Math.hypot(p[j] - p[i], p[j + 1] - p[i + 1]); for (let t = 0; t < L2; t += 8) hs.push(demRaw(p[i] + (p[j] - p[i]) * t / L2, p[i + 1] + (p[j + 1] - p[i + 1]) * t / L2)); }
+  hs.sort((a, b) => a - b);
+  const y = hs[Math.floor(hs.length * 0.2)] - 0.3, size = Math.sqrt(ar);
+  const l = { p, y, x0, z0, x1, z1, name: L.n, glacial: y > 900, depth: clamp(size / 12, 1.5, 30), edge: clamp(size / 5, 4, 70), area: ar, alp: true };
+  lakes.push(l); ALP.lakes.push(l);
+  for (let i = Math.floor(x0 / 500); i <= Math.floor(x1 / 500); i++) for (let j = Math.floor(z0 / 500); j <= Math.floor(z1 / 500); j++) { const k = i * 100003 + j; if (!ALP.grid.has(k)) ALP.grid.set(k, []); ALP.grid.get(k).push(l); }
+}
+// The Black Tusk: the 20 m data has a lumpy hill where the real thing is a sheer-sided fin of dark lava columns (the eroded
+// plug of an old volcano). Crest from the south summit (2,319 m) to the north summit, walls nearly vertical.
+export const TUSK = { a: [5560, -76470], b: [5690, -76610], top: 2319, w: 46, base: 2195 };
+function tuskSpire(x, z, h) {
+  const [ax, az] = TUSK.a, [bx, bz] = TUSK.b, dx = bx - ax, dz = bz - az, L2 = dx * dx + dz * dz;
+  const t = clamp(((x - ax) * dx + (z - az) * dz) / L2, -0.08, 1.08), cx = ax + dx * t, cz = az + dz * t, d = Math.hypot(x - cx, z - cz);
+  const w = TUSK.w * (0.85 + 0.3 * vnoise(t * 9, 3)) * (t < 0 ? 1 + t * 6 : t > 1 ? 1 - (t - 1) * 6 : 1);
+  if (d > w + 70 || w <= 0) return h;
+  const crest = TUSK.top - 4 - 26 * Math.exp(-(((t - 0.45) / 0.1) ** 2)) - (t > 0.7 ? (t - 0.7) * 60 : 0) + (vnoise(t * 30, 7) - 0.5) * 8;   // two summits with the notch between
+  const wall = crest - (crest - TUSK.base) * Math.pow(clamp(d / w, 0, 1), 6);   // sheer walls
+  const toe = TUSK.base - (d - w) * 0.9;                                         // talus apron at the foot
+  return Math.max(h, d < w ? wall : toe);
+}
+// glaciers / scree / lakes painted once into a 10 m bitmap per park (fast lookups for colours, trees and plants)
+const SURF = [GARI_RECT, JOFFRE_RECT].map(R => {
+  const res = 10, W = Math.ceil((R.x1 - R.x0) / res), H = Math.ceil((R.z1 - R.z0) / res);
+  const c = document.createElement('canvas'); c.width = W; c.height = H; const g = c.getContext('2d');
+  const fill = (p, col) => { g.fillStyle = col; g.beginPath(); for (let i = 0; i < p.length; i += 2) { const X = (p[i] - R.x0) / res, Z = (p[i + 1] - R.z0) / res; i ? g.lineTo(X, Z) : g.moveTo(X, Z); } g.closePath(); g.fill(); };
+  g.globalCompositeOperation = 'lighter';
+  for (const s of ALPINE.scree) fill(s.p, '#006400');
+  for (const s of ALPINE.glaciers) fill(s.p, '#640000');
+  for (const l of lakes) if (l.p[0] > R.x0 - 3000 && l.p[0] < R.x1 + 3000 && l.p[1] > R.z0 - 3000 && l.p[1] < R.z1 + 3000) fill(l.p, '#000064');
+  const d = g.getImageData(0, 0, W, H).data, a = new Uint8Array(W * H);
+  for (let i = 0; i < W * H; i++) a[i] = (d[i * 4] > 50 ? 1 : 0) | (d[i * 4 + 1] > 50 ? 2 : 0) | (d[i * 4 + 2] > 50 ? 4 : 0);
+  return { R, res, W, H, a };
+});
+// 1 = glacier, 2 = scree/bare rock, 4 = lake (bits)
+export function alpineSurf(x, z) {
+  for (const S of SURF) { const i = Math.floor((x - S.R.x0) / S.res), j = Math.floor((z - S.R.z0) / S.res); if (i >= 0 && j >= 0 && i < S.W && j < S.H) return S.a[j * S.W + i]; }
+  return 0;
+}
+// tree line: ~1,250 m on the wet North Shore, ~1,750 m around Garibaldi Lake, ~1,950 m in the drier Joffre valley
+export const treeLine = (x, z) => inRect(GARI_RECT, x, z, -2000) ? 1750 : inRect(JOFFRE_RECT, x, z, -2000) ? 1950 : 1250;
+function alpineCarve(x, z, h) {
+  const l = ALP.grid.get(Math.floor(x / 500) * 100003 + Math.floor(z / 500));
+  if (l) for (const L of l) { if (x < L.x0 || x > L.x1 || z < L.z0 || z > L.z1 || !inPoly(x, z, L.p)) continue; const s = smooth(0, L.edge, edgeDist(L.p, x, z)); return Math.min(h, L.y - 0.6 - L.depth * s); }
+  const dx = x - TUSK.a[0], dz = z - TUSK.a[1];
+  if (dx > -200 && dx < 350 && dz > -420 && dz < 200) h = tuskSpire(x, z, h);
+  return h;
+}
 function pip(x, z, p) { let ins = false; for (let i = 0, j = p.length - 2; i < p.length; j = i, i += 2) { const xi = p[i], zi = p[i + 1], xj = p[j], zj = p[j + 1]; if (((zi > z) !== (zj > z)) && (x < (xj - xi) * (z - zi) / (zj - zi) + xi)) ins = !ins; } return ins; }
 const lakeGrid = new Map(), LG = 1000;
 for (const l of lakes) for (let i = Math.floor(l.x0 / LG); i <= Math.floor(l.x1 / LG); i++) for (let j = Math.floor(l.z0 / LG); j <= Math.floor(l.z1 / LG); j++) { const k = i + ',' + j; if (!lakeGrid.has(k)) lakeGrid.set(k, []); lakeGrid.get(k).push(l); }
@@ -62,6 +134,34 @@ export function waterLevel(x, z) { const l = lakeAt(x, z); return l ? l.y : 0; }
 // ---------- land / water mask from OpenStreetMap coastline ----------
 export const CITY = { x0: -3300, z0: -3900, x1: 6560, z1: 3120, res: 2.5 };
 CITY.w = Math.round((CITY.x1 - CITY.x0) / CITY.res); CITY.h = Math.round((CITY.z1 - CITY.z0) / CITY.res);
+// Ponds above sea level inside the city (2026-11-29). The mask used to punch EVERY mapped water polygon into the sea: ground
+// forced to -4 m and the water at sea level 0. A pond up on a hill (Hastings Park's Sanctuary Pond, ~25 m up) became a
+// 25-40 m deep pit with "sea" at the bottom (Dav: "strange pits at the PNE where you fall into water"). Now a water polygon
+// whose shore is above 2.5 m becomes a real pond: flat water at its shore level and a shallow carved bed (mask value 2).
+// Tiny ones (< 600 m²: garden ponds, fountain basins, pools) stay dry ground. Sea-level water (Lost Lagoon, False Creek) is unchanged.
+const PONDS = { list: [], grid: new Map() }, PG = 250;
+for (const a of window.MAP.areas) {
+  if (a.k !== 'water' || a.line) continue;
+  const p = a.p; let x0 = 1e9, z0 = 1e9, x1 = -1e9, z1 = -1e9, ar = 0;
+  for (let i = 0, j = p.length - 2; i < p.length; j = i, i += 2) { x0 = Math.min(x0, p[i]); x1 = Math.max(x1, p[i]); z0 = Math.min(z0, p[i + 1]); z1 = Math.max(z1, p[i + 1]); ar += (p[j] - p[i]) * (p[j + 1] + p[i + 1]); }
+  if (x1 < CITY.x0 || x0 > CITY.x1 || z1 < CITY.z0 || z0 > CITY.z1) continue;
+  ar = Math.abs(ar / 2);
+  const hs = []; for (let i = 0; i < p.length; i += 2) { const j = (i + 2) % p.length, L2 = Math.hypot(p[j] - p[i], p[j + 1] - p[i + 1]); for (let t = 0; t < L2; t += 4) hs.push(demRaw(p[i] + (p[j] - p[i]) * t / L2, p[i + 1] + (p[j + 1] - p[i + 1]) * t / L2)); }
+  hs.sort((u, v) => u - v); const rim = hs.length ? hs[Math.floor(hs.length * 0.2)] : 0;
+  if (rim < 2.5 || ar > 100000) continue;               // sea-level water (and the big Lost Lagoon, which keeps the sea's reflections): the mask handles it as before
+  if (ar < 600) { a.dry = 1; continue; }                // fountain / garden pond / pool: just ground
+  const size = Math.sqrt(ar), y = Math.round((rim - 0.3) * 10) / 10;
+  const l = { p, y, x0, z0, x1, z1, name: a.n !== undefined ? window.MAP.names[a.n] : '', depth: clamp(size / 25, 0.8, 2.5), edge: clamp(size / 5, 3, 25), area: ar, pond: true };
+  a.pond = l; PONDS.list.push(l); lakes.push(l);
+  for (let i = Math.floor(x0 / LG); i <= Math.floor(x1 / LG); i++) for (let j = Math.floor(z0 / LG); j <= Math.floor(z1 / LG); j++) { const k = i + ',' + j; if (!lakeGrid.has(k)) lakeGrid.set(k, []); lakeGrid.get(k).push(l); }
+  for (let i = Math.floor(x0 / PG); i <= Math.floor(x1 / PG); i++) for (let j = Math.floor(z0 / PG); j <= Math.floor(z1 / PG); j++) { const k = i * 100003 + j; if (!PONDS.grid.has(k)) PONDS.grid.set(k, []); PONDS.grid.get(k).push(l); }
+}
+export const cityPonds = PONDS.list;
+function pondCarve(x, z, h) {
+  const a = PONDS.grid.get(Math.floor(x / PG) * 100003 + Math.floor(z / PG)); if (!a) return h;
+  for (const L of a) { if (x < L.x0 || x > L.x1 || z < L.z0 || z > L.z1 || !inPoly(x, z, L.p)) continue; return Math.min(h, L.y - 0.6 - L.depth * smooth(0, L.edge, edgeDist(L.p, x, z))); }
+  return h;
+}
 let mask = null;
 function buildMask() {
   const M = window.MAP, { w, h, res } = CITY;
@@ -89,11 +189,16 @@ function buildMask() {
   }
   // lakes and ponds (Lost Lagoon, Beaver Lake...)
   g.fillStyle = '#fff'; g.fillRect(0, 0, w, h); g.fillStyle = '#000';
-  for (const a of M.areas) if (a.k === 'water' && !a.line) { g.beginPath(); for (let i = 0; i < a.p.length; i += 2) { const X = (a.p[i] - CITY.x0) / res, Z = (a.p[i + 1] - CITY.z0) / res; i ? g.lineTo(X, Z) : g.moveTo(X, Z); } g.closePath(); g.fill(); }
+  for (const a of M.areas) if (a.k === 'water' && !a.line && !a.dry && !a.pond) { g.beginPath(); for (let i = 0; i < a.p.length; i += 2) { const X = (a.p[i] - CITY.x0) / res, Z = (a.p[i + 1] - CITY.z0) / res; i ? g.lineTo(X, Z) : g.moveTo(X, Z); } g.closePath(); g.fill(); }
   const lp = g.getImageData(0, 0, w, h).data;
   for (let i = 0; i < w * h; i++) if (lp[i * 4] < 128) mask[i] = 0;
+  // ponds above sea level (PONDS): value 2 = not land (no trees, no lawn) but not sea either
+  g.fillStyle = '#fff'; g.fillRect(0, 0, w, h); g.fillStyle = '#000';
+  for (const l of PONDS.list) { g.beginPath(); for (let i = 0; i < l.p.length; i += 2) { const X = (l.p[i] - CITY.x0) / res, Z = (l.p[i + 1] - CITY.z0) / res; i ? g.lineTo(X, Z) : g.moveTo(X, Z); } g.closePath(); g.fill(); }
+  const pp = g.getImageData(0, 0, w, h).data;
+  for (let i = 0; i < w * h; i++) if (pp[i * 4] < 128 && mask[i] === 1) mask[i] = 2;
 }
-// 1 = land, 0 = water, -1 = outside the mapped city area
+// 1 = land, 0 = water, 2 = pond above sea level (cityPonds), -1 = outside the mapped city area
 export function maskAt(x, z) {
   const i = Math.floor((x - CITY.x0) / CITY.res), j = Math.floor((z - CITY.z0) / CITY.res);
   if (i < 0 || j < 0 || i >= CITY.w || j >= CITY.h) return -1;
@@ -116,6 +221,7 @@ export function heightAt(x, z) {
   const m = maskAt(x, z);
   if (m === 1) h = Math.max(h, 1.2);
   else if (m === 0) h = Math.min(h, -4);
+  else if (m === 2) return h;   // pond bed (carved in demH)
   else if (h < 0.8) h = Math.min(h - 2, -4);
   return h;
 }
@@ -135,14 +241,15 @@ export function groundY(x, z) {
     if (!cityGridH) cityGridH = new Float32Array(nx * nz).fill(NaN);
     return triAt(x, z, CITY.x0, CITY.z0, CG, (i, j) => { const k = j * nx + i; let h = cityGridH[k]; if (h !== h) h = cityGridH[k] = meshHeightAt(CITY.x0 + i * CG, CITY.z0 + j * CG); return h; });
   }
+  if (joffreGround && inRect(JOFFRE_RECT, x, z, 1)) { const D = DJ; return triAt(x, z, D.x0, D.z0, D.step, (i, j) => heightAt(D.x0 + i * D.step, D.z0 + j * D.step)); }
   if (!inRect(UNION, x, z, 0) || inDetail(x, z, 0)) return heightAt(x, z);
-  const s = inRect(DEM_RECT, UNION.x0 + Math.floor((x - UNION.x0) / CK) * CK + CK / 2, UNION.z0 + Math.floor((z - UNION.z0) / CK) * CK + CK / 2) ? 20 : 50;
+  const s = chunkStepAt(UNION.x0 + Math.floor((x - UNION.x0) / CK) * CK + CK / 2, UNION.z0 + Math.floor((z - UNION.z0) / CK) * CK + CK / 2);
   return triAt(x, z, UNION.x0, UNION.z0, s, (i, j) => heightAt(UNION.x0 + i * s, UNION.z0 + j * s));
 }
 // smoother version for drawing the city ground (avoids stair-step coastlines)
 function meshHeightAt(x, z) {
   let f = 0, n = 0;
-  for (let a = -2; a <= 2; a++) for (let b = -2; b <= 2; b++) { const m = maskAt(x + a * 2.5, z + b * 2.5); if (m >= 0) { f += m; n++; } }
+  for (let a = -2; a <= 2; a++) for (let b = -2; b <= 2; b++) { const m = maskAt(x + a * 2.5, z + b * 2.5); if (m >= 0) { f += m ? 1 : 0; n++; } }
   if (!n) return heightAt(x, z);
   f /= n;
   const dem = demH(x, z);
@@ -153,8 +260,14 @@ function meshHeightAt(x, z) {
 }
 // snow on the local mountains above ~950 m
 export const snowLine = () => Math.min(G.snowLine ?? 930, G.snowLineOverride ?? 1e9);
-export const isSnow = (x, z, h = heightAt(x, z)) => h > snowLine() + (vnoise(x * 0.004, z * 0.004) - 0.5) * 160;
+export const parkSnowBoost = (x, z) => snowLine() > 1500 && inAlpine(x, z) ? 750 : 0;   // summer in Garibaldi/Joffre: dark ridges, snow only on glaciers + patches
+export const isSnow = (x, z, h = heightAt(x, z)) => h > snowLine() + parkSnowBoost(x, z) + (vnoise(x * 0.004, z * 0.004) - 0.5) * 160;
 // shared uniforms: snow line on the mountains, snow cover in the city (winter)
+// the same rule for shaders (terrain + trails): inPark(p) = 1 inside the Garibaldi / Joffre rectangles
+export const PARK_GLSL = (() => { const v = R => `vec4(${R.x0.toFixed(1)}, ${R.z0.toFixed(1)}, ${R.x1.toFixed(1)}, ${R.z1.toFixed(1)})`, inR = r => `step(${r}.x, p.x) * step(p.x, ${r}.z) * step(${r}.y, p.z) * step(p.z, ${r}.w)`;
+  return `float inPark(vec3 p) { vec4 gR = ${v(GARI_RECT)}, jR = ${v(JOFFRE_RECT)}; return min(1.0, ${inR('gR')} + ${inR('jR')}); }
+float parkSnow(vec3 p, float line) { return line + inPark(p) * step(1500.0, line) * 750.0; }
+`; })();
 export const SNOW_U = { line: { value: 930 }, city: { value: 0 } };
 // aerial perspective: far ridges fade into a cool blue-grey (greyer under cloud, dark at night) — set in updateWater
 export const HAZE = { value: new THREE.Color(0.42, 0.52, 0.64) };
@@ -178,15 +291,23 @@ export function addSnowShader(mat, mode) {
     sh.vertexShader = 'varying vec3 vSW;\nvarying vec3 vSN;\n' + sh.vertexShader.replace('#include <project_vertex>', '#include <project_vertex>\n vSW = (modelMatrix * vec4(transformed, 1.0)).xyz; vSN = normalize(mat3(modelMatrix) * objectNormal);');
     sh.fragmentShader = `varying vec3 vSW; varying vec3 vSN; uniform float uSnowLine; uniform float uCitySnow; uniform vec3 uHaze; uniform float uWT; uniform vec3 uAlpen;
 ${AERIAL_GLSL}
+${PARK_GLSL}
 float sHash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float sNoise(vec2 p){ vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f); return mix(mix(sHash(i), sHash(i + vec2(1.0, 0.0)), u.x), mix(sHash(i + vec2(0.0, 1.0)), sHash(i + vec2(1.0, 1.0)), u.x), u.y); }
 ` + sh.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
       // ground texture: mottled grass/soil at several scales, and bare rock streaks on steep slopes
       float dn = sNoise(vSW.xz * 0.31) * 0.45 + sNoise(vSW.xz * 1.9) * 0.3 + sNoise(vSW.xz * 0.045) * 0.25;
-      ${mode === 'mountain' ? `diffuseColor.rgb *= 0.72 + 0.56 * dn;
+      float ice = ${mode === 'mountain' ? 'smoothstep(0.6, 0.74, min(diffuseColor.r, diffuseColor.b))' : '0.0'};   // glacier ice (painted bright blue-white in mountainColor)
+      ${mode === 'mountain' ? `diffuseColor.rgb *= mix(0.72 + 0.56 * dn, 0.94 + 0.12 * dn, ice);
       float steep = 1.0 - smoothstep(0.52, 0.82, vSN.y);
       vec3 rock = vec3(0.25, 0.24, 0.23) * (0.7 + 0.6 * sNoise(vec2(vSW.x * 0.04 + vSW.z * 0.04, vSW.y * 0.45)));
-      diffuseColor.rgb = mix(diffuseColor.rgb, rock, steep * 0.85);` : 'diffuseColor.rgb *= 0.9 + 0.2 * dn;'}
+      float dk = 1.0 - smoothstep(0.05, 0.12, max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b)));   // already-dark lava (the Black Tusk) stays dark on its cliffs
+      diffuseColor.rgb = mix(diffuseColor.rgb, rock * mix(1.0, 0.3, dk), steep * 0.85 * (1.0 - ice * 0.9));
+      // crevasses: dark blue cracks across the flow where the ice runs steeper, seracs in the icefalls
+      if (ice > 0.01) { vec2 dd = normalize(vSN.xz + vec2(1e-4)); float along = dot(vSW.xz, dd), perp = dot(vSW.xz, vec2(-dd.y, dd.x));
+        float fc = fract(along / 13.0 + sNoise(vec2(perp * 0.018, along * 0.004)) * 1.8), cw = 0.05 + 0.08 * sNoise(vec2(perp * 0.05, along * 0.05));
+        float cr = (1.0 - smoothstep(0.0, cw, fc)) * smoothstep(0.995, 0.93, vSN.y) * smoothstep(0.3, 0.6, sNoise(vSW.xz * 0.008 + 5.0)) * (1.0 - smoothstep(600.0, 2500.0, distance(cameraPosition, vSW)));
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.1, 0.22, 0.34), cr * ice * 0.85); }` : 'diffuseColor.rgb *= 0.9 + 0.2 * dn;'}
       // up close: grass blades, clover, dry patches; paving/soil gets fine grit (fades with distance so it never shimmers)
       { float fw = fwidth(vSW.x) + fwidth(vSW.z), nearG = 1.0 - smoothstep(0.04, 0.35, fw), midG = 1.0 - smoothstep(0.3, 3.0, fw);
         float gr = smoothstep(0.015, 0.07, diffuseColor.g - max(diffuseColor.r, diffuseColor.b));
@@ -220,7 +341,9 @@ float sNoise(vec2 p){ vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 - 2
         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.055, 0.095, 0.05) * (0.75 + 0.5 * dn), gF * farC * 0.6); }` : ''}
       float sn =sNoise(vSW.xz * 0.004) * 0.6 + sNoise(vSW.xz * 0.05) * 0.4;
       // (the big peaks above ~2100 m — Baker, Garibaldi, the Olympics, the Tantalus glaciers — keep snow all year)
-      float snowA = ${mode === 'mountain' ? 'smoothstep(min(uSnowLine, 2100.0) - 60.0, min(uSnowLine, 2100.0) + 60.0, vSW.y + (sn - 0.5) * 200.0) * smoothstep(0.42, 0.68, vSN.y + smoothstep(1800.0, 2600.0, vSW.y) * 0.15)' : '0.0'};
+      ${mode === 'mountain' ? `float permL = mix(2100.0, 2800.0, inPark(vSW));   // in the two parks the mapped glaciers carry the year-round ice, so dark summer ridges show (Panorama Ridge, the Tusk)` : ''}
+      float snowA = ${mode === 'mountain' ? 'smoothstep(min(parkSnow(vSW, uSnowLine), permL) - 60.0, min(parkSnow(vSW, uSnowLine), permL) + 60.0, vSW.y + (sn - 0.5) * 200.0) * smoothstep(0.42, 0.68, vSN.y + smoothstep(1800.0, 2600.0, vSW.y) * 0.15)' : '0.0'};
+      ${mode === 'mountain' ? `snowA = max(snowA, smoothstep(0.74, 0.8, sNoise(vSW.xz * 0.009) * 0.7 + sNoise(vSW.xz * 0.04) * 0.3) * smoothstep(1950.0, 2250.0, vSW.y) * smoothstep(0.55, 0.85, vSN.y) * (0.35 + 0.65 * smoothstep(0.1, -0.3, vSN.z)));   // late-lying snow patches in the alpine (all summer above ~1,800 m)` : ''}
       snowA = max(snowA, uCitySnow * smoothstep(0.7, 0.92, vSN.y) * smoothstep(0.2, 0.5, sn) * step(0.5, vSW.y));
       vec3 snowC = vec3(0.9, 0.92, 0.96);
       ${mode === 'mountain' ? `// snowy forest below the tree line: from afar it's white speckled with dark tree tops ("snow ghosts"), not a clean sheet
@@ -284,7 +407,7 @@ function paintGround() {
   for (let j = 0; j < TH; j++) for (let i = 0; i < TW; i++) {
     const x = CITY.x0 + i * sx, z = CITY.z0 + j * sx, m = maskAt(x, z), k = (j * TW + i) * 4;
     const n = hash2(i, j) * 0.5 + vnoise(x * 0.02, z * 0.02) * 0.5;
-    if (m === 0) { d[k] = 70 + n * 20; d[k + 1] = 80 + n * 20; d[k + 2] = 65 + n * 15; }
+    if (m === 0 || m === 2) { d[k] = 70 + n * 20; d[k + 1] = 80 + n * 20; d[k + 2] = 65 + n * 15; }
     else { landColor(x, z, n, dens(x, z), lc); d[k] = lc[0]; d[k + 1] = lc[1]; d[k + 2] = lc[2]; }
     d[k + 3] = 255;
   }
@@ -393,12 +516,27 @@ function mountainColor(x, h, z, ny, c) {
     if (h < 900) c.lerp(YOUNG, smooth(0.8, 0.92, vnoise(x * 0.004 + 3, z * 0.004)));                          // younger regrowth patches
     c.multiplyScalar(0.8 + 0.5 * n);
   }
-  const tl = 1200 + n * 160;                                                                                     // tree line → alpine meadow → rock
+  const tl = treeLine(x, z) - 50 + n * 160;                                                                                     // tree line → alpine meadow → rock
   c.lerp(h > tl + 300 ? DRYGRASS : MEADOW, clamp(smooth(tl - 80, tl + 80, h) * (1 - smooth(tl + 280, tl + 480, h)), 0, 1) * 0.85);
   c.lerp(ROCK, clamp(smooth(tl + 220, tl + 480, h + n * 150) + smooth(0.7, 0.5, ny), 0, 1));
+  if (inRect(GARI_RECT, x, z) || inRect(JOFFRE_RECT, x, z)) alpineColor(x, h, z, ny, n, c);
+}
+// Garibaldi + Joffre ground: glacier ice, grey talus, the dark volcanic rock and red-brown cinders around the Black Tusk and
+// Panorama Ridge, lush green subalpine meadows (Taylor Meadows, Helm Creek)
+const ICE = new THREE.Color(0.8, 0.88, 0.95), TALUS = new THREE.Color(0.36, 0.35, 0.33), CINDER = new THREE.Color(0.24, 0.14, 0.11), BASALT = new THREE.Color(0.075, 0.07, 0.068), LUSH = new THREE.Color(0.13, 0.2, 0.06), DARKROCK = new THREE.Color(0.075, 0.068, 0.062);
+function alpineColor(x, h, z, ny, n, c) {
+  const s = alpineSurf(x, z), tl = treeLine(x, z);
+  if (h > 1350 && h < tl + 200 && ny > 0.8 && !s) c.lerp(LUSH, 0.45 * smooth(0.8, 0.95, ny) * (1 - smooth(tl, tl + 200, h)));   // meadows
+  if (h > tl + 120 && inRect(GARI_RECT, x, z)) c.lerp(DARKROCK, 0.85 * smooth(tl + 120, tl + 320, h) * (0.6 + 0.4 * n));   // dark volcanic rock, not pale granite
+  if (s & 2) c.lerp(TALUS, 0.75).multiplyScalar(0.85 + 0.3 * vnoise(x * 0.05, z * 0.05));
+  const td = Math.hypot(x - 5650, z + 76620);
+  if (td < 1500 && h > 1750) c.lerp(CINDER, 0.65 * (1 - smooth(900, 1500, td)) * smooth(1750, 1900, h) * (0.7 + 0.6 * vnoise(x * 0.01, z * 0.01)));   // the Tusk's red cinder slopes
+  if (td < 400 && h > 2100) c.copy(BASALT).multiplyScalar(0.85 + 0.4 * vnoise(x * 0.2, h * 0.1));                                      // the dark lava fin itself
+  if (s & 1) c.copy(ICE).multiplyScalar(0.94 + 0.1 * n);
 }
 
 export const SKI_RUNS = [];
+export let glacialMat = null;
 export let waterMat = null;
 export function initTerrain(progress) {
   progress('Reading the coastline…', 0.08);
@@ -427,10 +565,11 @@ export function initTerrain(progress) {
   const sea = new THREE.Mesh(seaDisc(), waterMat);
   sea.receiveShadow = true; sea.frustumCulled = false; scene.add(sea); seaMesh = sea;
   const lakeMat = waterMat.clone(); lakeMat.color.set(0x1d5560); lakeMat.side = THREE.DoubleSide;
+  glacialMat = waterMat.clone(); glacialMat.color.set(0x177a84); glacialMat.roughness = 0.08; glacialMat.side = THREE.DoubleSide; glacialMat.emissive.set(0x06393b);   // rock flour in glacial meltwater scatters light: Garibaldi + Joffre turquoise
   buildShallows();
-  waterShader(waterMat, true); waterShader(lakeMat, false);
+  waterShader(waterMat, true); waterShader(lakeMat, false); waterShader(glacialMat, false); depthBias(glacialMat, -0.0004);
   depthBias(waterMat, -0.0004); depthBias(lakeMat, -0.0004);   // water sits a hair BEHIND ground at the same height: the shoreline no longer flickers
-  for (const l of lakes) { l.mesh.material = lakeMat; scene.add(l.mesh); }
+  for (const l of lakes) { l.mesh.material = l.glacial ? glacialMat : lakeMat; scene.add(l.mesh); }
 }
 // three wave sizes in world space (swell, chop, ripples) drifting different ways, fading with distance (no far-off sparkle),
 // a touch greener in the shallows-looking near water and darker toward the horizon
@@ -563,7 +702,7 @@ export function updateReflection(cam) {
     if (o.isMesh && o.geometry?.parameters?.width >= 10000 && o.material?.transparent) { REFL.hide.push(o); return; }   // the weather's 40 km cloud layers (same smear)   // small sprites AND the cumulus/wisp cloud sprites (flat white blobs mirrored = a whitish smear on the water); the moon (huge) stays
     const g = o.geometry; if (!g) return; if (!g.boundingSphere) g.computeBoundingSphere(); const r = g.boundingSphere.radius;
     const m = Array.isArray(o.material) ? o.material[0] : o.material;
-    if (/^road|curb/.test(m?.customProgramCacheKey?.() || '')) { REFL.hide.push(o); return; }   // flat streets, paths and curbs don't show in a reflection
+    if (/^road|curb|^water5$/.test(m?.customProgramCacheKey?.() || '')) { REFL.hide.push(o); return; }   // (lakes too: their shader samples the reflection texture, which can't be read while drawing into it = a WebGL feedback-loop warning every frame)   // flat streets, paths and curbs don't show in a reflection
     if (o.isInstancedMesh) { if (r < 4 && !TREE_MATERIALS.has(m)) REFL.hide.push(o); return; }
     if (r * Math.max(o.scale.x, o.scale.y, o.scale.z) < 5 && !TREE_MATERIALS.has(m)) REFL.hide.push(o);
   }); }
@@ -578,11 +717,13 @@ export const _refl = REFL;   // for tests
 // ---------- terrain tiles with two levels of detail ----------
 const UNION = { x0: Math.min(DEM_RECT.x0, DEM2_RECT.x0), z0: Math.min(DEM_RECT.z0, DEM2_RECT.z0), x1: Math.max(DEM_RECT.x1, DEM2_RECT.x1), z1: Math.max(DEM_RECT.z1, DEM2_RECT.z1) };
 export const WORLD = UNION;
-const CK = 3000, chunks = [], CHUNK_SHOW = 16000;   // nearby terrain tiles (beyond: the far mesh)
+const CK = 3000, chunks = [], CHUNK_SHOW = 16000;
+const chunkStepAt = (cx, cz) => inRect(DEM_RECT, cx, cz) || inRect(GARI_RECT, cx, cz, -1500) ? 20 : 50;   // Garibaldi has its own 20 m grid   // nearby terrain tiles (beyond: the far mesh)
 const terrainMat = addSnowShader(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, envMapIntensity: 0.4 }), 'mountain');
 // iconic peaks drawn at full detail from everywhere (the far terrain is only a 200 m grid, which shaves sharp
 // summits off): The Lions. The patch replaces the normal terrain inside its rectangle.
 const DETAIL = [[49.4440, 49.4720, -123.2080, -123.1620, 15, 0.4], [49.4535, 49.4605, -123.1905, -123.1770, 6, 0.9]].map(([s, n, w, e, step, lift]) => { const [x0, z1] = toXZ(s, w), [x1, z0] = toXZ(n, e); return { x0, z0, x1, z1, step, lift }; });
+DETAIL.push({ x0: 5280, x1: 6080, z0: -77020, z1: -76240, step: 5, lift: 0.3 });   // the Black Tusk (sculpted in tuskSpire): sharp from everywhere
 const inDetail = (x, z, m) => DETAIL.some(d => x > d.x0 + m && x < d.x1 - m && z > d.z0 + m && z < d.z1 - m);
 function buildDetailPatches() {
   DETAIL.forEach((d, i) => {
@@ -609,7 +750,7 @@ function initChunks() {
     // skip open ocean tiles
     let land = false; for (let i = 0; i <= 4 && !land; i++) for (let j = 0; j <= 4; j++) if (heightAt(x0 + i * CK / 4, z0 + j * CK / 4) > -3) { land = true; break; }
     if (!land) continue;
-    c.step = inRect(DEM_RECT, c.cx, c.cz) ? 20 : 50;
+    c.step = chunkStepAt(c.cx, c.cz);
     c.coarse = buildChunkMesh(c, 200); scene.add(c.coarse);
     chunks.push(c);
   }
@@ -629,6 +770,7 @@ export function updateChunks(px, pz) {
   }
   updateForestCells(px, pz);
   updateVictoria(px, pz);
+  updateJoffre(px, pz);
   updateFarTiles(px, pz);
   for (const l of lakes) if (l.mesh) { const dx = Math.max(l.x0 - px, 0, px - l.x1), dz = Math.max(l.z0 - pz, 0, pz - l.z1); l.mesh.visible = dx + dz < 14000; }
 }
@@ -636,13 +778,15 @@ export function updateChunks(px, pz) {
 // ---------- the far world: Vancouver Island, Gulf Islands, Fraser Valley, Mt Baker, the Olympics ----------
 // One big 800 m mesh you can see from everywhere, plus 100 m tiles that appear around you when you go out there.
 // The big mesh has a hole cut around you (shader discard) so the detailed tiles show through.
+const JOF_U = { value: new THREE.Vector4(0, 0, 0, 0) };
 export const FAR_HOLE = { value: new THREE.Vector3(0, 0, 0) };   // x, z = centre, y = radius (0 = no hole)
 const farMat = addSnowShader(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, envMapIntensity: 0.3 }), 'mountain');
-{ const prev = farMat.onBeforeCompile; farMat.onBeforeCompile = sh => { prev(sh); sh.uniforms.uHole = FAR_HOLE; sh.uniforms.uUnion = { value: new THREE.Vector4(UNION.x0, UNION.z0, UNION.x0 + Math.ceil((UNION.x1 - UNION.x0) / CK) * CK, UNION.z0 + Math.ceil((UNION.z1 - UNION.z0) / CK) * CK) }; sh.uniforms.uCity = { value: new THREE.Vector4(CITY.x0, CITY.z0, CITY.x1, CITY.z1) };
-  sh.fragmentShader = 'uniform vec3 uHole; uniform vec4 uUnion; uniform vec4 uCity;\n' + sh.fragmentShader.replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
+{ const prev = farMat.onBeforeCompile; farMat.onBeforeCompile = sh => { prev(sh); sh.uniforms.uHole = FAR_HOLE; sh.uniforms.uJof = JOF_U; sh.uniforms.uUnion = { value: new THREE.Vector4(UNION.x0, UNION.z0, UNION.x0 + Math.ceil((UNION.x1 - UNION.x0) / CK) * CK, UNION.z0 + Math.ceil((UNION.z1 - UNION.z0) / CK) * CK) }; sh.uniforms.uCity = { value: new THREE.Vector4(CITY.x0, CITY.z0, CITY.x1, CITY.z1) };
+  sh.fragmentShader = 'uniform vec3 uHole; uniform vec4 uUnion; uniform vec4 uCity; uniform vec4 uJof;\n' + sh.fragmentShader.replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
   if (uHole.y > 0.0 && distance(vSW.xz, uHole.xz) < uHole.y) discard;
   // nearby, the detailed terrain tiles (and the city ground) are drawn instead of this far mesh
   if (vSW.x > uCity.x && vSW.x < uCity.z && vSW.z > uCity.y && vSW.z < uCity.w) discard;
+  if (uJof.z > uJof.x && vSW.x > uJof.x && vSW.x < uJof.z && vSW.z > uJof.y && vSW.z < uJof.w) discard;   // Joffre's own 20 m ground
   // exactly where a nearby terrain tile is shown (same 3 km grid + same distance rule as updateChunks), so the two never overlap
   if (vSW.x > uUnion.x && vSW.x < uUnion.z && vSW.z > uUnion.y && vSW.z < uUnion.w) { vec2 cc = uUnion.xy + (floor((vSW.xz - uUnion.xy) / ${CK}.0) + 0.5) * ${CK}.0; vec2 dd = abs(cc - uHole.xz); if (max(dd.x, dd.y) < ${CHUNK_SHOW}.0) discard; }`); }; }
 export let farMesh = null;
@@ -655,7 +799,7 @@ function buildFar() {
 const FCK = 6000, farTiles = new Map();
 function farTileHeight(x0, z0, x, z) {
   const X = clamp(x, x0, x0 + FCK), Z = clamp(z, z0, z0 + FCK);
-  let h = heightAt(X, Z); if (inRect(UNION, X, Z, 150) || (vicGround && inRect(DEM4_RECT, X, Z, 120))) h -= 60;
+  let h = heightAt(X, Z); if (inRect(UNION, X, Z, 150) || (vicGround && inRect(DEM4_RECT, X, Z, 120)) || (joffreGround && inRect(JOFFRE_RECT, X, Z, 120))) h -= 60;
   return (X !== x || Z !== z) ? h - 40 : h;
 }
 function updateFarTiles(px, pz) {
@@ -703,8 +847,17 @@ function updateVictoria(px, pz) {
   vicGround = gridMesh(R.x0, R.z0, R.x1, R.z1, 20, (x, z) => { const e = 30; const edge = Math.min(x - R.x0, R.x1 - x, z - R.z0, R.z1 - z); return heightAt(x, z) - (edge < e ? 40 * (1 - edge / e) : 0); }, null, R, addSnowShader(new THREE.MeshStandardMaterial({ map: tex, roughness: 0.95, envMapIntensity: 0.35 }), 'city'));
   for (const m of farTiles.values()) if (m) { scene.remove(m); m.geometry.dispose(); } farTiles.clear();   // rebuild them sunk under the new ground
 }
+// ---------- Joffre Lakes: outside the Sea-to-Sky grid, so it gets its own 20 m mountain ground when you're within 30 km ----------
+let joffreGround = null;
+function updateJoffre(px, pz) {
+  if (joffreGround) return;
+  const R = JOFFRE_RECT; if (Math.hypot(px - (R.x0 + R.x1) / 2, pz - (R.z0 + R.z1) / 2) > 30000) return;
+  joffreGround = gridMesh(R.x0, R.z0, R.x1, R.z1, DJ.step, (x, z) => { const e = 40, edge = Math.min(x - R.x0, R.x1 - x, z - R.z0, R.z1 - z); return heightAt(x, z) - (edge < e ? 40 * (1 - edge / e) : 0); }, mountainColor, null, terrainMat);
+  JOF_U.value.set(R.x0 + 60, R.z0 + 60, R.x1 - 60, R.z1 - 60);
+  for (const m of farTiles.values()) if (m) { scene.remove(m); m.geometry.dispose(); } farTiles.clear();   // rebuild them sunk under it
+}
 export function prebuildChunksNear(px, pz) {
-  updateVictoria(px, pz); for (const c of chunks) if (Math.max(Math.abs(c.cx - px), Math.abs(c.cz - pz)) < 4600 && !c.fine) { c.fine = buildChunkMesh(c, c.step); scene.add(c.fine); } }
+  updateVictoria(px, pz); updateJoffre(px, pz); for (const c of chunks) if (Math.max(Math.abs(c.cx - px), Math.abs(c.cz - pz)) < 4600 && !c.fine) { c.fine = buildChunkMesh(c, c.step); scene.add(c.fine); } }
 
 // ---------- forests that grow in around you (whole region outside the city) ----------
 let roadFilter = () => true;
@@ -772,14 +925,16 @@ function buildForestCell(ci, cj) {
     if (maskAt(x, z) !== -1) continue;
     if (forestHoles.some(o => (x - o.x) ** 2 + (z - o.z) ** 2 < o.r2)) continue;   // tube parks etc.
     const h = heightAt(x, z), snow = isSnow(x, z, h);
-    if (h < 2 || h > 1800 || (snow && h > 1500 && rnd() < 0.9) || h < waterLevel(x, z) + 0.5) continue;
+    const TL = treeLine(x, z), alpS = alpineSurf(x, z);
+    if (alpS || (TL > 1300 && h > TL - 300 && vnoise(x * 0.018 + 3, z * 0.018) < 0.42 + (h - TL + 300) / 700)) continue;   // parks: no trees on ice/scree/lakes; subalpine meadows = clumps of fir with open flowery gaps
+    if (h < 2 || h > TL + 80 || (snow && h > 1500 && rnd() < 0.9) || h < waterLevel(x, z) + 0.5) continue;
     if (isRichmond(x, z)) continue;
     if (isNorthShoreTown(x, z, h) && rnd() < 0.55) continue;
     if (townDensity(x, z) > 0.01) continue;   // mapped streets and houses: no wild forest (street + park trees come from the map)
     if (vnoise(x * 0.003, z * 0.003) < 0.2) continue;   // natural clearings, avalanche paths, old burns
     const slope = Math.abs(heightAt(x + 6, z) - heightAt(x - 6, z)) + Math.abs(heightAt(x, z + 6) - heightAt(x, z - 6));
     if (slope > 14 && rnd() < 0.85) continue;            // cliffs and bare rock
-    if (h > 1400 && rnd() < (h - 1400) / 300) continue;  // thinning towards the tree line
+    if (h > TL - 350 && rnd() < (h - TL + 350) / 420) continue;  // thinning towards the tree line
     if (!roadFilter(x, z) || !pisteFilter(x, z)) continue;
     const wet = vnoise(x * 0.01 + 9, z * 0.01 - 4), r = rnd(); let kind, H;
     if (h > 1150) { kind = r < 0.7 ? 'subalpine' : 'hemlock'; H = 7 + rnd() * 12 * (1 - clamp((h - 1150) / 600, 0, 0.7)); }
@@ -846,7 +1001,7 @@ export function treesNear(x, z, r) {
   for (const c of treeChunks) { if (Math.abs(c.userData.cx - x) > 300 + r || Math.abs(c.userData.cz - z) > 300 + r) continue; for (const m of c.children) { const it = m.userData.items; if (!it || !m.userData.crown) continue; for (const t of it) if ((t.x - x) ** 2 + (t.z - z) ** 2 < r2) out.push({ x: t.x, z: t.z, y: t.y, h: t.h }); } }
   return out;
 }
-export const wildForest = (x, z, h) => pisteFilter(x, z) && ((inWood(x, z) && h > 1 && !isSnow(x, z, h) && roadFilter(x, z)) || maskAt(x, z) === -1 && h > 3 && h < 1250 && townDensity(x, z) <= 0.01 && !isRichmond(x, z) && !isNorthShoreTown(x, z, h) && !isSnow(x, z, h) && vnoise(x * 0.003, z * 0.003) >= 0.2 && roadFilter(x, z));
+export const wildForest = (x, z, h) => pisteFilter(x, z) && ((inWood(x, z) && h > 1 && !isSnow(x, z, h) && roadFilter(x, z)) || maskAt(x, z) === -1 && h > 3 && h < treeLine(x, z) && !alpineSurf(x, z) && townDensity(x, z) <= 0.01 && !isRichmond(x, z) && !isNorthShoreTown(x, z, h) && !isSnow(x, z, h) && vnoise(x * 0.003, z * 0.003) >= 0.2 && roadFilter(x, z));
 function updateUndergrowth(px, pz) {
   if (Math.hypot(px - UG.x, pz - UG.z) < 35) return;
   UG.x = px; UG.z = pz; if (!UG.meshes) UG.meshes = ugMeshes();

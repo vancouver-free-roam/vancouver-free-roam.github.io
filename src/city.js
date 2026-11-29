@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { G, scene, camera, clamp, smooth, hash2, inPoly, std, canvasTex, toXZ, farCull } from './core.js';
 import { setColliders } from './colliders.js';
-import { heightAt, groundY, townDensity, maskAt, makeTreeChunks, TREE_GEOS, TREE_MATS, isWater, isSnow, setForestFilter, SNOW_U } from './terrain.js';
+import { heightAt, groundY, townDensity, maskAt, makeTreeChunks, TREE_GEOS, TREE_MATS, isWater, isSnow, setForestFilter, SNOW_U, PARK_GLSL } from './terrain.js';
 
 const M = window.MAP;
 export const NX = i => M.nodes[i * 2], NZ = i => M.nodes[i * 2 + 1];
@@ -176,9 +176,9 @@ vRw = (modelMatrix * vec4(transformed, 1.0)).xyz;`);
   // snow: trails and sidewalks above the snow line (or in a city snowfall) are snowy with packed tracks; streets stay ploughed
   // but get snowy edges + slush
   const trail = k === 'path' || k === 'walk' || k === 'cycle' || k === 'trail' || k === 'gravel' || k === 'board' || k === 'steps', wild = k === 'trail' || k === 'gravel';
-  sh.fragmentShader = 'varying vec3 vRw; uniform float uSnowLine; uniform float uCitySnow;\nfloat rsH(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }\n' + sh.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
+  sh.fragmentShader = 'varying vec3 vRw; uniform float uSnowLine; uniform float uCitySnow;\n' + PARK_GLSL + 'float rsH(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }\n' + sh.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
     { float n = rsH(floor(vRw.xz * 0.7)) * 0.5 + rsH(floor(vRw.xz * 0.08)) * 0.5;
-      float sm = smoothstep(uSnowLine - 40.0, uSnowLine + 40.0, vRw.y + (n - 0.5) * 120.0), s = max(sm, uCitySnow * 0.85);
+      float sm = smoothstep(parkSnow(vRw, uSnowLine) - 40.0, parkSnow(vRw, uSnowLine) + 40.0, vRw.y + (n - 0.5) * 120.0), s = max(sm, uCitySnow * 0.85);
       ${wild || k === 'path' ? 'if (sm > 0.55) discard;' : ''}
       float tracks = rsH(floor(vRw.xz * 3.0)) * 0.25;
       ${trail ? 'diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.86, 0.89, 0.93) - tracks * 0.35, s * 0.92);' : 'diffuseColor.rgb = mix(diffuseColor.rgb, mix(vec3(0.42, 0.44, 0.46), vec3(0.85, 0.88, 0.92), step(0.72, n)), s * 0.35);'} }`);
