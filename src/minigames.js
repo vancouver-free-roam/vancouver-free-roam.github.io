@@ -10,13 +10,14 @@ import { makeHuman } from './people.js';
 import { activeMission, discover, state as mstate } from './missions.js';
 import { ui } from './ui.js';
 import { sfx, beep, noise } from './sound.js';
+import { initHidden, updateHidden, hiddenPrompt } from './hiddengames.js';
 
 let pl = null;
 const W = 480, H = 360;
 // saved progress: best scores, plays, plush toys, fish caught, riddle hunt step
 export const MG = { best: {}, plays: {}, plush: [], fish: {}, hunt: 0, huntT: 0 };
 export const mgSave = () => JSON.parse(JSON.stringify(MG));
-export function mgLoad(s) { MG.best = {}; MG.plays = {}; MG.plush = []; MG.fish = {}; MG.hunt = 0; MG.huntT = 0; if (s) Object.assign(MG, JSON.parse(JSON.stringify(s))); }
+export function mgLoad(s) { MG.best = {}; MG.plays = {}; MG.plush = []; MG.fish = {}; MG.hunt = 0; MG.huntT = 0; MG.hg = { found: {}, won: {} }; if (s) Object.assign(MG, JSON.parse(JSON.stringify(s))); }
 const pay = (n, why) => { if (n > 0) { pl.money += n; sfx.coin(); } return n; };
 const money = n => '$' + Math.round(n);
 
@@ -36,6 +37,7 @@ function buildOverlay() {
   cv = ov.querySelector('#mgc'); cx = cv.getContext('2d'); elT = ov.querySelector('#mgt'); elS = ov.querySelector('#mgs'); elH = ov.querySelector('#mghelp');
 }
 export const minigameOpen = () => !!run;
+export function registerGame(id, def) { GAMES[id] = def; }   // hiddengames.js adds its games here
 export function openGame(id, opts = {}) {
   const def = GAMES[id]; if (!def || run) return false;
   if (opts.cost && pl.money < opts.cost) { sfx.fail(); ui.toast('🪙 No loonies left', `You need ${money(opts.cost)} to play.`, 2200); return false; }
@@ -1154,13 +1156,13 @@ export function initMinigames(player) {
   for (const t of TABLES) safe(buildTable, t);
   for (const c of CARTS) safe(buildCart, c);
   for (const l of LANES) safe(buildLanes, l);
-  safe(buildPayphone); safe(buildHatch); safe(buildTroll); safe(buildTypewriter); safe(buildWhack); safe(buildPicnic); safe(findPierTips);
+  safe(buildPayphone); safe(buildHatch); safe(buildTroll); safe(buildTypewriter); safe(buildWhack); safe(buildPicnic); safe(findPierTips); safe(initHidden, player);
   for (const s of spots) { const v = new THREE.Vector3(s.lx, 0, s.lz).applyMatrix4(s.g.matrixWorld); s.x = v.x; s.z = v.z; s.y = s.g.position.y; }
 }
 let scrT = 0, ringT = 0;
 export function updateMinigames(dt, player) {
   if (!pl) return;
-  updateHunt(dt); updatePubBoards(); updateGoose(dt);
+  updateHunt(dt); updatePubBoards(); updateGoose(dt); updateHidden(dt, player);
   for (const p of bigPins) { const d = Math.hypot(p.parent.position.x - pl.x, p.parent.position.z - pl.z); p.rotation.z = d < 25 ? Math.sin(G.t * 3) * 0.08 : 0; }
   scrT -= dt; if (scrT < 0) { scrT = 0.25; const near = new Set(); for (const s of spots) if (s.kind === 'cab' && screens[s.id] && Math.hypot(s.x - pl.x, s.z - pl.z) < 40) near.add(s.id); for (const id of near) drawScreen(id, G.t); }
   if (phoneGlow) { const d = Math.hypot(phoneGlow.parent.position.x - pl.x, phoneGlow.parent.position.z - pl.z); phoneGlow.material.opacity = 0.2 + 0.2 * Math.abs(Math.sin(G.t * 3)); ringT -= dt; if (d < 30 && MG.hunt === 0 && ringT < 0) { ringT = 2.5; beep([1400, 1100, 1400, 1100], 0.08, 'square', 0.025, 0.09); } }
@@ -1175,6 +1177,7 @@ export function minigameMarkers() {
 const busy = () => { if (activeMission()) { ui.toast('Busy!', 'Finish your mission first.', 1500); return true; } return false; };
 export function minigamePrompt(player) {
   if (!pl || run || player.vehicle || player.transit || G.dialogOpen || activeMission()) return '';   // missions come first: no games (or prompts in the way) mid-mission
+  const hp = hiddenPrompt(player); if (hp) return hp;   // the 18 hidden easter-egg games (hiddengames.js)
   let best = null, bd = 2.2;
   for (const s of spots) { const d = Math.hypot(s.x - player.x, s.z - player.z); if (s.y !== undefined && Math.abs(player.y - s.y) > 3) continue; if (d < (s.kind === 'troll' ? 3 : s.kind === 'hatch' ? 1.6 : bd) && d < (best ? best.d : 99)) { best = s; best.d = d; } }
   if (!best) {
