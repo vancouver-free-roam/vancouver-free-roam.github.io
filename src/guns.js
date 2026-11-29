@@ -21,7 +21,7 @@ import { ui } from './ui.js';
 import { beep, noise, swish } from './sound.js';
 import { discover, activeMission, setWaypoint } from './missions.js';
 import { camModeNow } from './player.js';
-import { WANTED, addCrime, hurtCop, initPolice, updatePolice } from './police.js';
+import { WANTED, addCrime, hurtCop, initPolice, updatePolice, heardShot } from './police.js';
 import { _air, airHooks } from './airtraffic.js';
 
 let player = null;
@@ -718,7 +718,8 @@ function impact(h, d, id, col, dmg = GUNS[id].dmg) {
     SND.ric(); burst(h.p, 6, '#ffe08a', 2.5, 1.5); decal(h.p, n, 0.014, '#2a2a2a'); return false;
   }
   if (fx === 'flare') { burst(h.p, 20, '#ff6a2a', 2, 3); return false; }
-  // ground / buildings
+  if (h.kind === 'building') { hitBuilding(h, d, id); return false; }
+  // ground
   burst(h.p, id === 'magnum' ? 14 : 6, h.kind === 'ground' ? '#8a7a5a' : '#c0b8a8', id === 'magnum' ? 3 : 1.6, 1.8); decal(h.p, h.n || n, id === 'shotgun' ? 0.012 : id === 'magnum' ? 0.03 : id === 'rugrat' ? 0.008 : 0.016, '#262626'); if (Math.random() < 0.3) SND.ric();
   return false;
 }
@@ -726,7 +727,7 @@ function impact(h, d, id, col, dmg = GUNS[id].dmg) {
 function hitVehicle(h, d, id, dmg) {
   const v = h.obj, gd = GUNS[id]; v.gunHp = (v.gunHp ?? 300) - dmg;
   decal(h.p, _v.copy(d).negate(), id === 'magnum' ? 0.03 : 0.015, '#1a1a1a'); burst(h.p, 6, '#ffe08a', 3, 2);
-  if (Math.random() < 0.35) { SND.glassCar(); burst(h.p, 10, '#cfe8f0', 2, 2); } else SND.metal();
+  if (h.p.y > (v.y || 0) + 0.95) { glassDecal(v.gunHp < 150 ? HOLES : CRACKS, h.p, _v2.copy(d).negate(), v.gunHp < 150 ? 0.5 : 0.35); SND.glassCar(); burst(h.p, 10, '#cfe8f0', 2, 2); } else SND.metal();   // windows crack, then blow out
   if (gd.push && knock) try { knock(v, d.x * gd.push, d.z * gd.push, R(-0.4, 0.4), 4); } catch (e) { /* knock is optional */ }
   if (h.occupied && v.ai && !v.ai.flee) { v.ai.flee = true; crime(1, v.x, v.z, 'shooting at a car'); if (G.t - (S.carToast || -99) > 8) { S.carToast = G.t; ui.toast('🚗 The driver floors it!', 'Tyres squeal as they speed away from you.', 2200); } }
   if (gd.fx === 'flare') v.gunHp -= 250;
@@ -741,11 +742,12 @@ function hitPerson(h, d, id, col, dmg) {
   if (h.kid || h.dtes) return false;
   if (h.cop) {
     if (fx === 'dart') { hurtCop(p, 'sleep', 0); hitMark('hit'); return false; }
-    if (fx === 'paint' || fx === 'foam' || fx === 'water') { say(p, pick(['That\'s assaulting an officer, pal!', 'Oh, you\'re in TROUBLE now.']), 1500); crime(1, p.x, p.z, 'assaulting an officer'); return false; }
+    if (fx === 'water' || fx === 'foam') { say(p, pick(['Real mature.', 'I\'m going to pretend that didn\'t happen.', 'Do that again and we\'ll talk.']), 1600); return false; }
+    if (fx === 'paint') { say(p, 'That\'s assaulting an officer, pal!', 1500); crime(1, p.x, p.z, 'assaulting an officer'); return false; }
     const z = bodyZone(h, p); hurtCop(p, 'hit', dmg * ZONE_MULT[z]); SND.hitBody(); bleed(h.p, d, dmg * ZONE_MULT[z]); if (p.hp <= 0) pool(p.x, p.y, p.z, 0.6); hitMark(z === 'head' ? 'bull' : 'hit'); return true;
   }
-  if (fx === 'paint') { decal(h.p, _v.copy(d).negate(), 0.1, col); say(p, pick(['OW! Paintball?! Really?!', 'My NEW jacket!', 'That STINGS!']), 1800); p.state = 'flee'; p.timer = 6; player.karma -= 1; return false; }
-  if (fx === 'water') { if (G.t - (p.wetT || -99) > 3) { p.wetT = G.t; const hot = G.season === 'summer' && G.hour > 10 && G.hour < 19; say(p, hot ? pick(['Ha! Thanks, it\'s HOT!', 'Again! Again!', 'Best day ever!']) : pick(['HEY! My PHONE!', 'It\'s ' + (G.season === 'winter' ? 'FREEZING' : 'cold') + ', you maniac!', 'Not cool. Literally.']), 1800); if (!hot) { p.state = 'flee'; p.timer = 4; } else if (!S.waterFun) { S.waterFun = 1; discover('drencher'); } } return false; }
+  if (fx === 'paint') { decal(h.p, _v.copy(d).negate(), 0.1, col); say(p, pick(['OW! Paintball?! Really?!', 'My NEW jacket!', 'That STINGS! Grow up!']), 1800); p.state = 'idle'; p.timer = 2; p.yaw = Math.atan2(-(player.x - p.x), -(player.z - p.z)); player.karma -= 1; return false; }
+  if (fx === 'water') { if (G.t - (p.wetT || -99) > 3) { p.wetT = G.t; const hot = G.season === 'summer' && G.hour > 10 && G.hour < 19; say(p, hot ? pick(['Ha! Thanks, it\'s HOT!', 'Again! Again!', 'Best day ever!']) : pick(['HEY! My PHONE!', 'It\'s ' + (G.season === 'winter' ? 'FREEZING' : 'cold') + ', you maniac!', 'Not cool. Literally.']), 1800); p.wetUntil = G.t + 25; if (p.state === 'walk' && Math.random() < 0.5) { p.state = 'idle'; p.timer = 1.6; p.yaw = Math.atan2(-(player.x - p.x), -(player.z - p.z)); } if (hot && !S.waterFun) { S.waterFun = 1; discover('drencher'); } } else p.wetUntil = G.t + 25; return false; }
   if (fx === 'foam') { say(p, pick(['Pew pew? Grow up.', 'Is that… a Nerf dart?', 'I will NOT be dueling you.', '*picks up the dart and fires it back*']), 1800); SND.boing(); return false; }
   if (fx === 'dart') { p.state = 'down'; p.timer = 25; p.after = 'groggy'; say(p, 'wha… *yawn*… zzz', 1500); hitMark('hit'); crime(1, p.x, p.z, 'darting a person'); return false; }
   // a real hit: WHERE it lands decides what happens
@@ -778,10 +780,11 @@ const _up2 = new THREE.Vector3(0, 1, 0);
 function pool(x, y, z, size) { decal(_v2.set(x, walkY(x, z, y + 0.5) + 0.02, z), _up2, size, '#4a0808'); }
 // the walking wounded leave a trail of drops
 function updateBleeding(dt) {
+  for (const p of peds) if (p.wetUntil > G.t && p.x < 1e5 && p.visible !== false && Math.random() < dt * 6) burst(_v.set(p.x + R(-0.2, 0.2), p.y + R(0.6, 1.5), p.z + R(-0.2, 0.2)), 1, '#bfe3f5', 0.1, 0.1);   // soaked: dripping
   for (const p of peds) if (p.bleedT > G.t && p.x < 1e5 && Math.random() < dt * 2.5) { burst(_v.set(p.x, p.y + 0.9, p.z), 1, '#8a0f0f', 0.2, 0.2); if (Math.random() < 0.5) decal(_v2.set(p.x + R(-0.2, 0.2), walkY(p.x, p.z, p.y + 0.5) + 0.02, p.z + R(-0.2, 0.2)), _up2, R(0.03, 0.07), '#5a0a0a'); }
   for (const a of _fauna.live) if (a.bleedT > G.t && !a.down && Math.random() < dt * 2) decal(_v2.set(a.x, walkY(a.x, a.z, a.y + 0.5) + 0.02, a.z), _up2, R(0.04, 0.09), '#5a0a0a');
 }
-function crime(level, x, z) { addCrime(level, x, z); }
+function crime(level, x, z, what) { addCrime(level, x, z, what); }
 function longShot(t) { if (t > (S.longBest || 0)) { S.longBest = t; ui.toast('🔭 Long shot: ' + Math.round(t).toLocaleString('en-CA') + ' m', t > 1500 ? 'That\'s past the length of the Lions Gate Bridge. Absurd.' : 'Further than most hunters would ever try.', 2200); } if (t > 1000) discover('longshot'); }
 // where an animal was hit, along its body (front = the head end)
 function animalZone(a, h) {
@@ -898,21 +901,91 @@ function scareAround(r, scream, except = null) {
   for (const p of peds) { if (p === except || p.state === 'dead' || p.state === 'down') continue; const d = Math.hypot(p.x - player.x, p.z - player.z); if (d < r && p.state !== 'xwait' && p.state !== 'xcross') { p.state = 'flee'; p.timer = R(5, 9); if (scream && Math.random() < 0.5) say(p, pick(['AAAAH!', 'GUN!!', 'Call 911!', 'RUN!', 'Nope nope nope', 'Get DOWN!'])); } }
 }
 function noisy(id) {
-  const loud = id === 'magnum' ? 110 : id === 'rifle' || id === 'shotgun' ? 75 : id === 'rugrat' ? 25 : 45;
+  const fx = GUNS[id].fx; if (fx !== 'bullet' && fx !== 'pellet' && fx !== 'flare') return;   // toys, bows and darts are quiet
+  const loud = id === 'magnum' || id === 'sniper' ? 90 : id === 'rifle' || id === 'shotgun' ? 65 : id === 'rugrat' ? 20 : fx === 'flare' ? 25 : 40;
   const c = habitatAt(player.x, player.z), atRange = Math.hypot(player.x - RANGE.x, player.z - RANGE.z) < 90, zone = Math.hypot(player.x - ZONE.x, player.z - ZONE.z) < ZONE.r + 40;
-  if (!atRange && !zone && (c.town || c.city)) { scareAround(loud, true); if (G.t - S.cityWarn > 90) { S.cityWarn = G.t; ui.toast('😱 Gunshots in the city!', 'Everyone nearby runs for cover. Hit somebody and the police come.', 3500); } }
-  for (const a of _fauna.live) if (!a.down && Math.hypot(a.x - player.x, a.z - player.z) < loud * 1.6) { if (a.kind !== 'bear' || Math.random() < 0.7) { _fauna.setSt(a, 'flee', 8); a.tx = a.x + (a.x - player.x) * 3; a.tz = a.z + (a.z - player.z) * 3; } }
+  heardShot(player.x, player.z);
+  if (!atRange && !zone && (c.town || c.city)) {
+    // a real gunshot is loud: people close by duck and run; further away they just look around
+    for (const p of peds) { if (p.state === 'dead' || p.state === 'down' || p.x > 1e5) continue; const d = Math.hypot(p.x - player.x, p.z - player.z); if (d < loud * 0.5) { p.state = 'flee'; p.timer = R(5, 9); if (Math.random() < 0.35) say(p, pick(['Was that a GUNSHOT?!', 'GET DOWN!', 'Nope nope nope'])); } else if (d < loud && p.state === 'walk' && Math.random() < 0.3) { p.state = 'idle'; p.timer = R(1.5, 3); p.yaw = Math.atan2(-(player.x - p.x), -(player.z - p.z)); if (Math.random() < 0.4) say(p, pick(['…fireworks?', 'Car backfiring?', 'Huh?']), 1400); } }
+    if (fx !== 'flare' && G.t - S.cityWarn > 120) { S.cityWarn = G.t; ui.toast('😱 Gunshots in the city', 'People close by run for cover. If someone saw you hurt anyone, they\'ll call it in.', 3500); }
+  }
+  for (const a of _fauna.live) if (!a.down && Math.hypot(a.x - player.x, a.z - player.z) < loud * 1.8) { if (a.kind !== 'bear' || Math.random() < 0.7) { _fauna.setSt(a, 'flee', 8); a.tx = a.x + (a.x - player.x) * 3; a.tz = a.z + (a.z - player.z) * 3; } }
 }
-// pointing a gun at someone: they scream and run (police officers yell back)
+// does this person actually notice you? close, looking your way (not at their phone), and it takes a moment
+function notices(p, d, maxD) {
+  if (d > maxD) return false;
+  const fx = -Math.sin(p.yaw || 0), fz = -Math.cos(p.yaw || 0), dx = (player.x - p.x) / (d || 1), dz = (player.z - p.z) / (d || 1);
+  const facing = fx * dx + fz * dz, alert = (p.phone ? 0.35 : 1) * (G.night > 0.5 ? 0.6 : 1);
+  if (d < 3) return Math.random() < 0.5 * alert;                     // right next to them: hard to miss
+  return facing > 0.35 && Math.random() < (1 - d / maxD) * alert * 0.6;
+}
+const TOY = id => ['water', 'foam', 'paint'].includes(id);
+// pointing a gun at someone / walking around with one out: only the people who NOTICE react
 function aimAtPeople() {
   camera.updateMatrixWorld(); aimDir(_d); const h = peopleHit(camera.position, _d, 70, 0.25); S.aimPerson = null;
-  if (!h || worldHit(camera.position, _d, 1, h.t)) return;
-  S.aimPerson = h; const p = h.obj;
-  if (G.t - (S.aimWarn.get(p) || -99) < 12) return; S.aimWarn.set(p, G.t);
-  if (h.cop) { say(p, pick(['DROP THE WEAPON!', 'Lower it! NOW!', 'Don\'t do it!']), 1800); return; }
-  if (p.state === 'down') return;
-  if (!h.dtes) { p.state = 'flee'; p.timer = R(5, 8); }
-  say(p, pick(h.dtes ? ['Whoa, whoa, put that away!', 'Not cool, man.'] : h.kid ? ['MOMMY!', '😭'] : ['AAAAH!', 'Don\'t shoot!!', 'Put it DOWN!', 'Help! HELP!', '😱', 'Take my wallet, just GO!']), 2200);
+  if (h && !worldHit(camera.position, _d, 1, h.t)) S.aimPerson = h;
+  S.noticeT = (S.noticeT || 0) - G.dt; if (S.noticeT > 0) return; S.noticeT = 0.5;   // twice a second is plenty
+  const toy = TOY(S.out);
+  for (const p of peds) {
+    if (p.state === 'dead' || p.state === 'down' || p.state === 'flee' || p.x > 1e5 || p.visible === false) continue;
+    const d = Math.hypot(p.x - player.x, p.z - player.z); if (d > 30) continue;
+    const aimed = S.aimPerson && S.aimPerson.obj === p;
+    if (G.t - (S.aimWarn.get(p) || -99) < (aimed ? 8 : 25)) continue;
+    if (!notices(p, d, aimed ? 30 : 12)) continue;
+    S.aimWarn.set(p, G.t); const kid = (p.sc || 1) < 0.8;
+    if (toy) { say(p, S.out === 'water' ? pick(G.season === 'summer' ? ['Ooh, don\'t you DARE…', 'Do it, I\'m melting!', 'Ha! Water fight?'] : ['Don\'t you dare. It\'s cold!', 'Not the hair…']) : S.out === 'foam' ? pick(['Pew pew!', 'Is that a Nerf?', 'Cute.']) : pick(['Don\'t even think about it.', 'Not the jacket!']), 1600); continue; }
+    if (aimed) { p.state = 'flee'; p.timer = R(5, 8); say(p, pick(kid ? ['MOMMY!', '😭'] : ['AAAAH!', 'Don\'t shoot!!', 'Put it DOWN!', 'Help! HELP!', 'Take my wallet, just GO!']), 2200); }
+    else { say(p, pick(kid ? ['Is that a real gun?!', 'Whoa…'] : ['Uh… is that a gun?', 'Oh no. Nope.', 'I\'m just gonna… go.', 'Is that thing real?']), 1800); p.speed = Math.max(p.speed || 1.3, 1.9); p.side = (p.side || 0) * 1.2; }   // nervous: walk away briskly
+  }
+  for (const p of (_dtes.people || [])) { if (p.x === undefined || !(S.aimPerson && S.aimPerson.obj === p) || G.t - (S.aimWarn.get(p) || -99) < 10) continue; S.aimWarn.set(p, G.t); say(p, pick(['Whoa, whoa, put that away!', 'Not cool, man.']), 2000); }
+  for (const c of WANTED.cops) if (c.hp > 0 && S.aimPerson && S.aimPerson.obj === c && G.t - (S.aimWarn.get(c) || -99) > 6) { S.aimWarn.set(c, G.t); say(c, pick(['DROP THE WEAPON!', 'Lower it! NOW!']), 1800); if (!toy) { c.mode = 'chase'; } }
+}
+
+// ---------- glass: windows crack, then shatter ----------
+const crackTex = canvasTex(128, 128, (c, w, h) => {
+  c.clearRect(0, 0, w, h); c.strokeStyle = 'rgba(240,248,255,0.95)'; c.lineWidth = 1.2; c.lineCap = 'round';
+  for (let k = 0; k < 13; k++) { const a = k / 13 * 6.283 + Math.random() * 0.3; let x = 64, y = 64; c.beginPath(); c.moveTo(x, y); const L = 30 + Math.random() * 34; for (let s = 0; s < 5; s++) { x += Math.cos(a + (Math.random() - 0.5) * 0.5) * L / 5; y += Math.sin(a + (Math.random() - 0.5) * 0.5) * L / 5; c.lineTo(x, y); } c.stroke(); }
+  for (const r of [9, 18, 29]) { c.beginPath(); for (let k = 0; k <= 13; k++) { const a = k / 13 * 6.283, rr = r * (0.8 + Math.random() * 0.4); k ? c.lineTo(64 + Math.cos(a) * rr, 64 + Math.sin(a) * rr) : c.moveTo(64 + Math.cos(a) * rr, 64 + Math.sin(a) * rr); } c.stroke(); }
+  c.fillStyle = 'rgba(20,24,28,0.9)'; c.beginPath(); c.arc(64, 64, 2.6, 0, 7); c.fill();
+}, false);
+const holeTex = canvasTex(128, 128, (c, w, h) => {
+  c.clearRect(0, 0, w, h); c.fillStyle = 'rgba(10,12,16,0.92)'; c.beginPath();
+  for (let k = 0; k <= 16; k++) { const a = k / 16 * 6.283, r = 30 + Math.random() * 26; k ? c.lineTo(64 + Math.cos(a) * r, 64 + Math.sin(a) * r) : c.moveTo(64 + Math.cos(a) * r, 64 + Math.sin(a) * r); } c.fill();
+  c.strokeStyle = 'rgba(235,245,255,0.9)'; c.lineWidth = 1.2; for (let k = 0; k < 16; k++) { const a = k / 16 * 6.283 + Math.random() * 0.3; c.beginPath(); c.moveTo(64 + Math.cos(a) * 40, 64 + Math.sin(a) * 40); c.lineTo(64 + Math.cos(a) * 63, 64 + Math.sin(a) * 63); c.stroke(); }
+}, false);
+function glassDecals(tex) { const m = new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, side: THREE.DoubleSide }); depthBias(m, 0.0006); const im = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), m, 120); im.count = 0; im.frustumCulled = false; scene.add(im); im.userData.i = 0; return im; }
+const CRACKS = glassDecals(crackTex), HOLES = glassDecals(holeTex);
+const _zN = new THREE.Vector3(0, 0, 1);
+function glassDecal(im, p, n, size) { const i = im.userData.i++ % 120; _q.setFromUnitVectors(_zN, n); _q.multiply(new THREE.Quaternion().setFromAxisAngle(_zN, R(0, 6.28))); _m4.compose(_v.copy(p).addScaledVector(n, 0.2), _q, _s.set(size, size, size)); im.setMatrixAt(i, _m4); im.count = Math.min(120, Math.max(im.count, i + 1)); im.instanceMatrix.needsUpdate = true; }
+// the wall you hit: nearest edge of the building outline, its normal pointing back toward the shooter
+function wallNormal(b, p, d) {
+  const P = b.p; let best = 1e9, nx = -d.x, nz = -d.z;
+  for (let i = 0, j = P.length - 2; i < P.length; j = i, i += 2) { const ax = P[j], az = P[j + 1], bx = P[i], bz = P[i + 1], ex = bx - ax, ez = bz - az, L2 = ex * ex + ez * ez || 1, t = clamp(((p.x - ax) * ex + (p.z - az) * ez) / L2, 0, 1), qx = ax + ex * t - p.x, qz = az + ez * t - p.z, dd = qx * qx + qz * qz; if (dd < best) { best = dd; const L = Math.sqrt(L2); nx = -ez / L; nz = ex / L; } }
+  if (nx * d.x + nz * d.z > 0) { nx = -nx; nz = -nz; }
+  return new THREE.Vector3(nx, 0, nz);
+}
+// is this spot on the wall a window? Towers are mostly glass; other buildings have rows of windows per floor
+function isWindow(b, p) {
+  const base = b.base ?? 0, y = p.y - base, tall = b.top - base > 25;
+  if (y < 0.4) return false;
+  if (tall && y > 4) return (Math.floor((p.x + p.z) / 1.6) % 7) !== 0;   // curtain wall, the odd mullion/spandrel
+  const fh = b.house ? 2.9 : 3.4, f = (y % fh) / fh, along = ((p.x * 0.7 + p.z * 0.7) % 3 + 3) % 3;
+  if (y < fh && !b.house) return f > 0.12 && f < 0.88;   // shopfronts / lobbies: big glass
+  return f > 0.3 && f < 0.82 && along < 1.8;
+}
+const shattered = new Map();
+function hitBuilding(h, d, id) {
+  const b = h.b, n = wallNormal(b, h.p, d), gd = GUNS[id];
+  if (!isWindow(b, h.p)) { burst(h.p, id === 'magnum' ? 14 : 6, '#c0b8a8', id === 'magnum' ? 3 : 1.6, 1.8); decal(h.p, n, id === 'shotgun' ? 0.012 : id === 'magnum' ? 0.03 : id === 'rugrat' ? 0.008 : 0.016, '#262626'); if (Math.random() < 0.3) SND.ric(); return; }
+  if (gd.fx === 'paint') { decal(h.p, n, R(0.14, 0.24), h.paint || '#e53e3e'); SND.splat(); return; }
+  // glass: the first hit cracks it (a spider web), more hits or a big round blow the pane out
+  const key = Math.round(h.p.x * 0.8) + ',' + Math.round(h.p.y * 0.8) + ',' + Math.round(h.p.z * 0.8), cnt = (shattered.get(key) || 0) + (gd.power >= 3 || gd.pellets ? 2 : 1);
+  shattered.set(key, cnt); if (shattered.size > 400) shattered.delete(shattered.keys().next().value);
+  const ground = h.p.y - (b.base ?? 0) < 3.5 && !b.house;
+  if (cnt >= 2) { glassDecal(HOLES, h.p, n, ground ? R(1.3, 1.9) : R(0.9, 1.3)); SND.glass(); noise(0.5, 0.12, 5000); for (let k = 0; k < 40; k++) { const i = pI++ % PN; pPos.set([h.p.x + R(-0.5, 0.5), h.p.y + R(-0.4, 0.5), h.p.z + R(-0.5, 0.5)], i * 3); pVel.set([n.x * R(0.5, 2.5) + R(-0.6, 0.6), R(-1, 1.5), n.z * R(0.5, 2.5) + R(-0.6, 0.6)], i * 3); pLife[i] = R(1, 2); pBase.set([0.8, 0.9, 0.95], i * 3); }
+    if (ground && G.t - (S.alarmT || -99) > 20) { S.alarmT = G.t; const t0 = G.t; const ring = setInterval(() => { if (G.t - t0 > 12 || G.t < t0) return clearInterval(ring); if (Math.hypot(h.p.x - player.x, h.p.z - player.z) < 120) beep([1900, 1500], 0.18, 'square', 0.02, 0.2); }, 450); ui.toast('🔔 A shop alarm starts ringing', 'You blew out a storefront window. That\'ll get called in.', 2500); addCrime(1, h.p.x, h.p.z, 'a burglar alarm'); } }
+  else { glassDecal(CRACKS, h.p, n, R(0.45, 0.7)); SND.glassCar(); burst(h.p, 8, '#dbe8f0', 1, 1); }
 }
 
 // ---------- HUD ----------
@@ -945,13 +1018,13 @@ function setHud() {
 export function updateGuns(dt, pl) {
   player = pl; S.lastUpd = performance.now(); updateFx(dt); updateProjs(dt); updateDowned(dt); updateFinds(); updatePolice(dt);
   if (RANGE.built) { updateCh(dt); rangeSurprise(dt); updateRangeBits(dt); if (A().guns.includes('pistol') && GUNS.pistol.rental && Math.hypot(pl.x - RANGE.x, pl.z - RANGE.z) > 220) { A().guns = A().guns.filter(g => g !== 'pistol'); if (S.out === 'pistol') holster(); ui.toast('🔫 Rental returned', 'The range pistol stays at the range. Come back any time.', 2500); } }
-  updateGame(dt); updateShopSigns();
+  updateGame(dt); updateShopSigns(); updateFound();
   for (const z of zombies) if (z.slowT > 0) z.slowT -= dt;
   updateBleeding(dt);
   updateFires(dt);
   // keys
   if (!G.dialogOpen && !pl.transit) {
-    if (tapped('KeyO')) { if (S.out) holster(); else draw(A().last && A().guns.includes(A().last) ? A().last : A().guns[0]) || (A().guns.length ? 0 : ui.toast('No guns yet', 'Gun shops are 🎯 on the map (Cabbagela\'s at the range rents a pistol too), and a few guns are hidden around town…', 3500)); }
+    if (tapped('KeyO')) { if (S.out) holster(); else draw(A().last && A().guns.includes(A().last) ? A().last : A().guns[0]) || (A().guns.length ? 0 : ui.toast('No guns yet', 'Some sporting-goods stores in town have a licensed gun counter in the back. You\'ll have to find them.', 3500)); }
     for (let n = 0; n <= 9; n++) if (tapped('Digit' + n)) { const ids = slotGuns(n); if (!ids.length) continue; const i = ids.indexOf(S.out); draw(ids[(i + 1) % ids.length]); }
     if (S.out && G.mouse.wheel) { if (GUNS[S.out].scope && S.ads > 0.5) { const n = (GUNS[S.out].zooms || [0]).length; S.zi = clamp((S.zi ?? 1) - Math.sign(G.mouse.wheel), 0, n - 1); G.mouse.wheel = 0; } else cycle(Math.sign(G.mouse.wheel)); }
   }
@@ -1142,8 +1215,8 @@ function buildShops() {
     const g = new THREE.Group(); g.position.set(x, y, z); g.rotation.y = yaw; scene.add(g); sh.g = g;
     addMesh(new THREE.BoxGeometry(2.4, 1.05, 0.7), std('#3a2a1a'), 0, 0.52, 0, g); addMesh(new THREE.BoxGeometry(2.5, 0.06, 0.8), std('#a0aec0', { metalness: 0.5 }), 0, 1.08, 0, g);
     for (const dx of [-1.15, 1.15]) addMesh(new THREE.BoxGeometry(0.08, 2.6, 0.08), MET, dx, 1.3, -0.3, g);
-    const tex = canvasTex(512, 128, (c, w, h) => { c.fillStyle = '#1a202c'; c.fillRect(0, 0, w, h); c.strokeStyle = '#ecc94b'; c.lineWidth = 6; c.strokeRect(4, 4, w - 8, h - 8); c.fillStyle = '#ecc94b'; c.font = 'bold 40px Segoe UI, Arial'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText('🎯 ' + sh.name, w / 2, 46, w - 30); c.fillStyle = '#fff'; c.font = '26px Segoe UI, Arial'; c.fillText('GUNS · AMMO · LICENCES', w / 2, 94); }, false);
-    const sg = new THREE.Mesh(new THREE.PlaneGeometry(2.5, 0.62), new THREE.MeshStandardMaterial({ map: tex, emissive: '#444', emissiveMap: tex, side: THREE.DoubleSide })); sg.position.set(0, 2.45, -0.3); g.add(sg);
+    const tex = canvasTex(512, 128, (c, w, h) => { c.fillStyle = '#e9e4d8'; c.fillRect(0, 0, w, h); c.fillStyle = '#3a3a3a'; c.font = 'bold 40px Georgia, serif'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(sh.name, w / 2, 48, w - 30); c.font = '24px Georgia, serif'; c.fillStyle = '#6a6a6a'; c.fillText('sporting goods · licensed dealer', w / 2, 96); }, false);
+    const sg = new THREE.Mesh(new THREE.PlaneGeometry(2.5, 0.62), new THREE.MeshStandardMaterial({ map: tex, side: THREE.DoubleSide })); sg.scale.setScalar(0.7); sg.position.set(0, 2.2, -0.3); g.add(sg);
     // a few long guns on a rack behind the counter + a stuffed moose head (surprise)
     for (let i = 0; i < 3; i++) { const m = gunModel(['rifle', 'shotgun', 'magnum'][i]); m.rotation.set(0, 0, Math.PI / 2); m.position.set(-0.6 + i * 0.6, 1.45, -0.32); m.scale.setScalar(0.9); g.add(m); }
     const clerk = makeHuman({ skin: pick(['#e0ac7e', '#c68c5e', '#f1c9a5']), hair: '#6b6b6b', shirt: pick(['#4a5a2a', '#7a2a2a', '#2a4a6a']), pants: '#2d3748', hat: pick(['#c53030', '#2f855a', null]), beard: '#7a7a7a' }); scene.remove(clerk.grp); g.add(clerk.grp); clerk.grp.position.set(0, 0, -0.75); clerk.st.kind = 'idle'; clerk.pose(0); sh.clerk = clerk;
@@ -1162,7 +1235,9 @@ export function gunPrompt(pl) {
   if (Math.hypot(pl.x - RANGE.desk.x, pl.z - RANGE.desk.z) < 3.5) { if (tapped('KeyE')) { if (activeMission()) ui.toast('Finish your mission first', '', 1500); else openDesk(); } return '<kbd>E</kbd> 🎯 Range desk (challenges, rent a pistol)'; }
   return '';
 }
-export function gunMarkers() { return [...(RANGE.built ? [{ x: RANGE.shop.x, z: RANGE.shop.z, icon: '🎯' }] : []), ...SHOPS.filter(s => s.x !== undefined).map(s => ({ x: s.x, z: s.z, icon: '🎯' }))]; }
+export function gunMarkers() { const f = A().found || []; return [...(RANGE.built && f.includes('range') ? [{ x: RANGE.shop.x, z: RANGE.shop.z, icon: '·' }] : []), ...SHOPS.filter(s => s.x !== undefined && f.includes(s.name)).map(s => ({ x: s.x, z: s.z, icon: '·' }))]; }
+// you find gun counters by walking past them: then (and only then) they get a small dot on your map
+function updateFound() { const AR = A(); AR.found ||= []; const near = (x, z, r) => Math.hypot(player.x - x, player.z - z) < r; if (RANGE.built && !AR.found.includes('range') && near(RANGE.x, RANGE.z, 60)) { AR.found.push('range'); ui.toast('🎯 You found a shooting range', 'Shoot the Breeze Range, with an outdoors shop next door. A small dot marks it on your map now.', 4000); } for (const sh of SHOPS) if (sh.x !== undefined && !AR.found.includes(sh.name) && near(sh.x, sh.z, 14)) { AR.found.push(sh.name); ui.toast('🔍 ' + sh.name, 'There\'s a gun counter just inside. (Marked with a small dot on your map.)', 3500); } }
 export function initGuns(pl) { player = pl; makeHud(); initPolice(pl, () => { const id = S.out; if (!id || GUNS[id].golden) return null; A().guns = A().guns.filter(g => g !== id); holster(); return GUNS[id].name; }); try { buildShops(); } catch (e) { console.warn('guns: shops', e); } try { buildRange(); } catch (e) { console.warn('guns: range', e); } try { buildFinds(); } catch (e) { console.warn('guns: finds', e); } }
 export function gunsLoad() { const src = OWN.arms; OWN.arms = Object.assign(freshArms(), src || {}); OWN.arms.guns = OWN.arms.guns.filter(g => GUNS[g] && !GUNS[g].rental); S.mag = {}; holster(); }   // after shopLoad (the rental pistol never leaves the range)
 export const _guns = { S, GUNS, SHOPS, WANTED, RANGE, targets, FINDS, LEGAL, A, give, draw, holster, fire, cycle, impact, startCh, castSeg, peopleHit, legalWhy, down, openShop, openDesk, aim: (yaw, p) => { G.camYaw = yaw; S.aimP = p; }, aimAt(x, y, z) { const cx = camera.position.x, cy = camera.position.y, cz = camera.position.z; G.camYaw = Math.atan2(-(x - cx), -(z - cz)); S.aimP = -Math.atan2(y - cy, Math.hypot(x - cx, z - cz)); } };
