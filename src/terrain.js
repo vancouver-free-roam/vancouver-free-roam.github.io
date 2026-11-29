@@ -45,6 +45,7 @@ function demH(x, z) {
     h = h + (Math.min(h, fl) - h) * s;
   }
   h = pondCarve(x, z, h);
+  h = seawallCarve(x, z, h);
   return alpineCarve(x, z, h);
 }
 export const DEM_RECT = { x0: D.x0, z0: D.z0, x1: D.x0 + (D.w - 1) * D.step, z1: D.z0 + (D.h - 1) * D.step };
@@ -161,6 +162,36 @@ function pondCarve(x, z, h) {
   const a = PONDS.grid.get(Math.floor(x / PG) * 100003 + Math.floor(z / PG)); if (!a) return h;
   for (const L of a) { if (x < L.x0 || x > L.x1 || z < L.z0 || z > L.z1 || !inPoly(x, z, L.p)) continue; return Math.min(h, L.y - 0.6 - L.depth * smooth(0, L.edge, edgeDist(L.p, x, z))); }
   return h;
+}
+// The seawall (2026-11-29). The real one is a level promenade ~2.5–3.5 m above the sea all the way round Stanley Park,
+// English Bay, False Creek and Coal Harbour, often with a cliff right behind it. The 20 m survey data smears those cliffs
+// into long slopes, so the path climbed 5–9 m up the hill in places. Along every path named "Seawall" that runs by the sea,
+// cut a level terrace (SW.top) 9 m either side of the line, with a steep bank (1.2 : 1) back up to the real ground.
+// Only ever lowers the ground; low stretches (False Creek flats) are left alone.
+const SW = { top: 3.2, w: 9, bank: 1.2, reach: 40, segs: [], grid: new Map(), C: 50, ready: false };
+function buildSeawall() {   // needs the sea mask, so it runs on the first carve after buildMask
+  SW.ready = true;
+  const M = window.MAP, NX = i => M.nodes[i * 2], NZ = i => M.nodes[i * 2 + 1];
+  const seaNear = (x, z) => { for (let a = 0; a < 8; a++) for (let d = 5; d <= 50; d += 5) if (maskAt(x + Math.cos(a * 0.785) * d, z + Math.sin(a * 0.785) * d) === 0) return true; return false; };
+  for (const r of M.roads) {
+    if (r.t < 7 || r.b || r.n === undefined || !/seawall/i.test(M.names[r.n])) continue;
+    for (let i = 0; i < r.p.length - 1; i++) {
+      const ax = NX(r.p[i]), az = NZ(r.p[i]), bx = NX(r.p[i + 1]), bz = NZ(r.p[i + 1]);
+      if (!inRect(CITY, ax, az, -50) || !seaNear((ax + bx) / 2, (az + bz) / 2)) continue;
+      const s = { ax, az, bx, bz }; SW.segs.push(s);
+      for (let gi = Math.floor((Math.min(ax, bx) - SW.reach) / SW.C); gi <= Math.floor((Math.max(ax, bx) + SW.reach) / SW.C); gi++)
+        for (let gj = Math.floor((Math.min(az, bz) - SW.reach) / SW.C); gj <= Math.floor((Math.max(az, bz) + SW.reach) / SW.C); gj++) { const k = gi * 100003 + gj; if (!SW.grid.has(k)) SW.grid.set(k, []); SW.grid.get(k).push(s); }
+    }
+  }
+}
+export const seawallSegs = SW.segs;
+function seawallCarve(x, z, h) {
+  if (h <= SW.top || !mask) return h;
+  if (!SW.ready) buildSeawall();
+  const a = SW.grid.get(Math.floor(x / SW.C) * 100003 + Math.floor(z / SW.C)); if (!a) return h;
+  let d = 1e9; for (const s of a) { const dx = s.bx - s.ax, dz = s.bz - s.az, L2 = dx * dx + dz * dz || 1, t = clamp(((x - s.ax) * dx + (z - s.az) * dz) / L2, 0, 1); d = Math.min(d, Math.hypot(x - s.ax - dx * t, z - s.az - dz * t)); }
+  if (d > SW.reach) return h;
+  return Math.min(h, SW.top + Math.max(0, d - SW.w) * SW.bank);
 }
 let mask = null;
 function buildMask() {
