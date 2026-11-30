@@ -36,8 +36,17 @@ export const QUARRIES = PARKDATA.qe.quarry.map(q => {
   return { n: q.n, p, x0, x1, z0, z1, depth: /Large/.test(q.n) ? 10 : 6.5, edge: /Large/.test(q.n) ? 8 : 6.5, floor: null };
 });
 function edgeDist(p, x, z) { let d = 1e9; for (let i = 0; i < p.length; i += 2) { const j = (i + 2) % p.length, ax = p[i], az = p[i + 1], bx = p[j] - ax, bz = p[j + 1] - az, L = bx * bx + bz * bz || 1, t = clamp(((x - ax) * bx + (z - az) * bz) / L, 0, 1); d = Math.min(d, Math.hypot(x - ax - bx * t, z - az - bz * t)); } return d; }
+// spikes in the elevation data where the real ground is flat (a structure baked into the survey). Each: centre, radius of
+// the flat part, fade width, real ground level. Only ever LOWERS the ground.
+const DEM_FIX = [
+  { x: 1310, z: 1155, r: 70, e: 25, y: 7.3 },   // False Creek Flats by Terminal Ave / Quebec St (between the station McDonald's and Science World): a 21 m mound in the data, flat in reality (Dav, 2026-11-30)
+];
+function demFix(x, z, h) {
+  for (const F of DEM_FIX) { const d = Math.hypot(x - F.x, z - F.z); if (d < F.r + F.e && h > F.y) h = F.y + (h - F.y) * smooth(F.r, F.r + F.e, d); }
+  return h;
+}
 function demH(x, z) {
-  let h = demRaw(x, z);
+  let h = demFix(x, z, demRaw(x, z));
   for (const Q of QUARRIES) {
     if (x < Q.x0 || x > Q.x1 || z < Q.z0 || z > Q.z1 || !inPoly(x, z, Q.p)) continue;
     if (Q.floor === null) { let m = 1e9; const p = Q.p; for (let i = 0; i < p.length; i += 2) { const j = (i + 2) % p.length; for (let t = 0; t < 1; t += 0.2) m = Math.min(m, demRaw(p[i] + (p[j] - p[i]) * t, p[i + 1] + (p[j + 1] - p[i + 1]) * t)); } Q.floor = m - Q.depth; }
