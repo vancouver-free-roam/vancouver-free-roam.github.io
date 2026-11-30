@@ -87,7 +87,7 @@ function rebuild(px, pz) {
           crossings.push({ node, ns: Math.abs(vz) > Math.abs(vx), ax: cxw - vz * (hw + 1.3), az: czw + vx * (hw + 1.3), bx: cxw + vz * (hw + 1.3), bz: czw - vx * (hw + 1.3) });
         }
         // a signal (or stop sign) on the right-hand corner of each approach
-        const kd = ca ? ca.k + 0.8 : hw + 3, kx = x0 + vx * kd - vz * (hw + 1.2), kz = z0 + vz * kd + vx * (hw + 1.2);   // on the corner at the crosswalk / stop bar if (!free(kx, kz)) continue; mark(kx, kz, 0.4);
+        const kd = ca ? ca.k + 0.8 : hw + 3, kx = x0 + vx * kd - vz * (hw + 1.2), kz = z0 + vz * kd + vx * (hw + 1.2); if (!free(kx, kz)) continue; mark(kx, kz, 0.4);   // on the corner at the crosswalk / stop bar
         const ky = ground(kx, kz, ny), face = Math.atan2(vx, vz);
         if (major && n.sig < 900) {
           const i = n.sig++, armYaw = Math.atan2(vz, -vx);   // arm reaches out over the lane, light faces the approaching cars
