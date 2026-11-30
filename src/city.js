@@ -965,7 +965,7 @@ function buildBuildings(progress) {
           let ymin = 1e9, ymax = -1e9; for (const q of rp) { ymin = Math.min(ymin, q.y); ymax = Math.max(ymax, q.y); }
           const ys = rp.map(q => q.y).sort((a, c) => a - c), ymid = ys[ys.length >> 1];   // a sloping track (Lougheed): use its typical height
           ymin = Math.max(ymin, ymid - 0.5);
-          base = Math.min(Math.max(ymin - 1.35, rd.ymax + 4.4), ymin - 0.5); top = ymax + 5.6;   // (the slab never swallows the track) raised = base - gavg;
+          base = Math.min(Math.max(ymin - 1.35, rd.ymax + 4.4), ymin - 0.5); top = ymax + 5.6; raised = base - gavg;   // (the slab never swallows the track)
           station = { rp, ymin, ymax };
         }
       }
@@ -1083,10 +1083,12 @@ function buildElevStations() {
       for (const e of roadGrid.near(b.x, b.z, R, [])) { const r = M.roads[e.r]; if (!r.b || r.t < 7 || done.has(r)) continue; if (inPoly(NX(e.a), NZ(e.a), p) || inPoly(NX(e.b), NZ(e.b), p) || inPoly((NX(e.a) + NX(e.b)) / 2, (NZ(e.a) + NZ(e.b)) / 2, p)) { done.add(r); (r.plat ||= []).push({ p, y: plat }); } } }
     // deck: underside + top + a concrete upstand round the edge up to platform height
     cap(C, p, b.base, false); cap(C, p, slabTop, true); walls(C, p, b.base, plat + 0.1);
+    addFlatSurface(p, slabTop);   // walkable once you are up there (the stairs lead up; from the street it is out of reach)
     // side platforms beside the tracks (each track ribbon is ±3 m)
     for (const [a, c] of [[Math.max(v0 + 0.3, lo - 3 - 3.6), lo - 3.15], [hi + 3.15, Math.min(v1 - 0.3, hi + 3 + 3.6)]]) {
       if (c - a < 1.4) continue; const [x, z] = W((u0 + u1) / 2, (a + c) / 2);
       box(C, x, (slabTop + plat) / 2, z, ux, uz, (u1 - u0) / 2 - 1.5, (c - a) / 2, (plat - slabTop) / 2);
+      { const hl = (u1 - u0) / 2 - 1.5, hw = (c - a) / 2, q = []; for (const [i, j] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) q.push(x + ux * i * hl - uz * j * hw, z + uz * i * hl + ux * j * hw); addFlatSurface(q, plat); }   // stand on the platform
     }
     // glass curtain walls + mullions every ~4 m, roof with an overhang
     walls(Gl, p, plat + 0.1, roofY - 0.7);
@@ -1095,7 +1097,7 @@ function buildElevStations() {
     cap(R, grown, roofY - 0.7, false); cap(R, grown, roofY, true); walls(R, grown, roofY - 0.7, roofY);
     // columns: under the guideway centre and along both edges, never in a driving lane
     for (let u = u0 + 3; u <= u1 - 3; u += 12) for (const v of [(lo + hi) / 2, v0 + 1.3, v1 - 1.3]) {
-      const [x, z] = W(u, v); if (!inPoly(x, z, p) || inRoadway(x, z, 0.7)) continue;
+      const [x, z] = W(u, v); if (!inPoly(x, z, p) || inRoadway(x, z, 3.4)) continue;   // not in a lane, not on the sidewalk or a crosswalk
       const g = groundY(x, z); cols.push(x, g - 0.5, z, b.base - g + 0.5); colliders.push({ x, z, r: 0.75, top: b.base });
     }
     // stairs + escalator down to the sidewalk: try both ends (outward) and both long sides (running along the station)
@@ -1120,7 +1122,10 @@ function buildElevStations() {
       }
       { const [xa, za] = W(pick.u + sgn * start, pick.v + 1.2), [xb, zb] = W(pick.u + sgn * (start + Ls), pick.v + 1.2), N = 8;   // escalator: sloped dark truss + steel balustrades
         for (let k = 0; k < N; k++) { const t = (k + 0.5) / N, x = xa + (xb - xa) * t, z = za + (zb - za) * t, y = plat - rise * t; box(D, x, y - 0.3, z, ux, uz, Ls / N / 2 + 0.05, 0.6, 0.35); for (const o of [-0.62, 0.62]) box(R, x + vx * o, y + 0.55, z + vz * o, ux, uz, Ls / N / 2 + 0.05, 0.05, 0.5); } }
-      for (let d = 1; d < Ls; d += 2) { const [x, z] = W(pick.u + sgn * (start + d), pick.v); colliders.push({ x, z, r: 1.9, top: plat - rise * d / Ls + 0.3 }); }
+      { const [xa, za] = W(pick.u + sgn * start, pick.v - 0.7), [xb, zb] = W(pick.u + sgn * (start + Ls), pick.v - 0.7), [ea, fa] = W(pick.u + sgn * start, pick.v + 1.2), [eb, fb] = W(pick.u + sgn * (start + Ls), pick.v + 1.2);   // walk up the stairs or ride the escalator (decks, not walls)
+        addDeck(xa, za, plat, xb, zb, groundY(xb, zb), 1.1); addDeck(ea, fa, plat, eb, fb, groundY(eb, fb), 0.6); }
+      { const [tx, tz] = W(pick.u + sgn * start, pick.v + 0.25), dx = mx - tx, dz = mz - tz, dl = Math.hypot(dx, dz) || 1, lx = tx + dx / dl * 9, lz = tz + dz / dl * 9;   // landing from the top of the stairs into the station
+        addDeck(tx, tz, plat, lx, lz, plat, 1.8); box(C, (tx + lx) / 2, plat - 0.25, (tz + lz) / 2, dx / dl, dz / dl, 4.5, 1.8, 0.25); }
       const [fx, fz] = W(pick.u + sgn * (start + Ls + 1.6), pick.v + 2.6); boards.push({ x: fx, z: fz, y: groundY(fx, fz), ux, uz, sgn });
     }
     // station name sign on both long sides (SkyTrain blue)
@@ -1292,7 +1297,7 @@ const _b = [];
 export function collideBuildings(obj, r, y = -1e9) {
   let hit = false;
   for (const b of bldGrid.near(obj.x, obj.z, r + 1, _b)) {
-    if (y > b.top - 0.3 || (b.raised && y < b.base - 2.4) || obj.x < b.x0 - r || obj.x > b.x1 + r || obj.z < b.z0 - r || obj.z > b.z1 + r) continue;
+    if (y > b.top - 0.3 || (b.raised && y < b.base - (b.station ? 1.9 : 2.4)) || (b.station && y > b.base - 0.2) || obj.x < b.x0 - r || obj.x > b.x1 + r || obj.z < b.z0 - r || obj.z > b.z1 + r) continue;
     const p = b.p, n = p.length / 2;
     let best = 1e9, bx = 0, bz = 0;
     for (let i = 0, j = n - 1; i < n; j = i++) {
