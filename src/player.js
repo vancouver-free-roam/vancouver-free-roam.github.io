@@ -294,7 +294,7 @@ export function updatePlayer(dt) {
 }
 
 // ---------- third-person camera (stops in front of buildings + trees) ----------
-const camTarget = new THREE.Vector3(), camPos = new THREE.Vector3(); let camSmoothY = 0;
+const camTarget = new THREE.Vector3(), camPos = new THREE.Vector3(); let camSmoothY = 0, camPrevRawY = null;
 let lastMouse = 0, camFrac = 1, camMode = 0, fpHidden = false;
 export const camModeNow = () => camMode;   // guns.js: first-person aiming when C is on first person
 const CAM_MODES = ['🎥 Normal camera', '🔭 Far camera', '👀 First-person view', '🦅 Bird\'s-eye view'];
@@ -374,6 +374,10 @@ export function updateCamera(dt) {
   } else if (player.board && G.t - lastMouse > 1) G.camYaw += wrapAngle(player.yaw - G.camYaw) * Math.min(1, dt * 2);
   // the camera's height follows a SMOOTHED copy of yours, so little road bumps, curbs and kerb edges don't shake the view
   const moving = v || player.transit, rawY = player.y + h;
+  // in the air (plane/heli more than 3 m up) the smoothed height rides along with the climb or dive. Before, a fast climb
+  // (737/747 holding Space: 50+ m/s up) left it more than 6 m behind, which counts as a teleport, so it snapped = a jerk every few frames
+  if (moving && player.flying && camPrevRawY !== null && Math.abs(rawY - camPrevRawY) < 20) camSmoothY += rawY - camPrevRawY;
+  camPrevRawY = rawY;
   if (!(Math.abs(camSmoothY - rawY) < 6) || !moving) camSmoothY = rawY; else camSmoothY += (rawY - camSmoothY) * Math.min(1, dt * (v && v.d.kind === 'plane' ? 8 : 5));
   camTarget.set(player.x, camSmoothY, player.z);
   const cp = Math.cos(G.camPitch), dx = Math.sin(G.camYaw) * dist * cp, dy = Math.sin(G.camPitch) * dist, dz = Math.cos(G.camYaw) * dist * cp;
