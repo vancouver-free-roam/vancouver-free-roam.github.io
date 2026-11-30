@@ -28,6 +28,7 @@ import { initStorefronts, updateStorefronts } from './storefronts.js';
 import { initDetails, updateDetails, artCamera } from './details.js';
 import { initQEPark, updateQEPark, qeCamera } from './qepark.js';
 import { initAlpine, updateAlpine } from './alpine.js';
+import { updateSkyEvents } from './skyevents.js';
 import { initSkyline, updateSkyline } from './skyline.js';
 import { updateTreeSeason } from './treeseason.js';
 import { initBeaches, updateBeaches } from './beaches.js';
@@ -372,7 +373,7 @@ function loop(now, manual) {
   }
   updateCamera(dt); artCamera(camera, dt); rideCamera(camera, dt); qeCamera(camera, dt); gunCamera(camera, dt);
   __mark('updateCamera(dt);');
-  updateSky(player); updateCityNight(); updateWater(dt); updateBuildingTiles(player.x, player.z);
+  updateSky(player); updateSkyEvents(dt, player); updateCityNight(); updateWater(dt); updateBuildingTiles(player.x, player.z);
   __mark('updateSky(player); upd');
   cullTreeChunks(player.x, player.z); updateChunks(player.x, player.z); updateFarCull(player.x, player.z);
   __mark('cullTreeChunks(player.');

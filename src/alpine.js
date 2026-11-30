@@ -10,7 +10,7 @@
 //    northern lights over the Tusk on clear nights
 import * as THREE from 'three';
 import { G, scene, clamp, hash2, vnoise, canvasTex, depthBias, tapped, pick, R } from './core.js';
-import { heightAt, groundY, lakes, lakeAt, GARI_RECT, JOFFRE_RECT, TUSK, alpineSurf, glacialMat, WATER_T, inAlpine, FOLIAGE, isSnow } from './terrain.js';
+import { maskAt, heightAt, groundY, lakes, lakeAt, GARI_RECT, JOFFRE_RECT, TUSK, alpineSurf, glacialMat, WATER_T, inAlpine, FOLIAGE, isSnow } from './terrain.js';
 import { SPECIES_GEO } from './trees.js';
 import { ALPINE } from './alpinedata.js';
 import { setColliders } from './colliders.js';
@@ -364,9 +364,9 @@ function buildAurora() {
 function updateAurora(dt) {
   if (!aurora) buildAurora();
   const nightK = G.night ?? 0, inPark = inAlpine(pl.x, pl.z) || Math.hypot(pl.x - 6000, pl.z + 74000) < 20000 || Math.hypot(pl.x - 46000, pl.z + 118000) < 20000;
-  if (G.doy !== auroraNight && nightK > 0.6) { auroraNight = G.doy; auroraOn = Math.random() < 0.4 || window.__forceAurora; }
-  const want = auroraOn && inPark && nightK > 0.6 && (G.cloud ?? 0) < 0.35;
-  const mat = aurora.children[0].material; mat.opacity += ((want ? 0.85 : 0) - mat.opacity) * Math.min(1, dt * 0.4);
+  if (G.doy !== auroraNight && nightK > 0.6) { auroraNight = G.doy; auroraOn = Math.random() < 0.02 || window.__forceAurora; }   // about 1 night in 50
+  const want = auroraOn && nightK > 0.6 && (G.cloud ?? 0) < 0.35, dark = inPark || maskAt(pl.x, pl.z) === -1;   // anywhere, but faint over the city lights
+  const mat = aurora.children[0].material; mat.opacity += ((want ? (dark ? 0.85 : 0.4) : 0) - mat.opacity) * Math.min(1, dt * 0.4);
   aurora.visible = mat.opacity > 0.01; if (!aurora.visible) return;
   mat.map.offset.x += dt * 0.004;
   const t = G.t || 0;
@@ -378,7 +378,7 @@ function updateAurora(dt) {
     }
     pos.needsUpdate = true; m.geometry.computeBoundingSphere();
   });
-  if (mat.opacity > 0.4 && !seen.aurora) { seen.aurora = 1; ui.toast('🌌 Northern lights!', 'Green curtains rippling over the Black Tusk. Up here, far from the city lights, a solar storm makes the sky dance. (Look north!)', 8000); discover('aurora'); }
+  if (mat.opacity > 0.3 && !seen.aurora) { seen.aurora = 1; ui.toast('🌌 Northern lights!', 'Green curtains rippling across the northern sky: a solar storm is hitting Earth’s magnetic field. They’re rare this far south, and best away from the city lights. (Look north!)', 8000); discover('aurora'); }
 }
 
 // ---------- prompts: day-use pass board, jays ----------

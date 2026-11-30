@@ -129,6 +129,10 @@ function sunEcl(d) { const L = 280.460 + 0.9856474 * d, g = (357.528 + 0.9856003
 function moonEcl(d) { const L = 218.316 + 13.176396 * d, Mm = (134.963 + 13.064993 * d) * D2R, F = (93.272 + 13.229350 * d) * D2R, Ms = (357.529 + 0.98560028 * d) * D2R, De = (297.85 + 12.190749 * d) * D2R;
   return [(L + 6.289 * Math.sin(Mm) + 1.274 * Math.sin(2 * De - Mm) + 0.658 * Math.sin(2 * De) - 0.186 * Math.sin(Ms)) * D2R, 5.128 * Math.sin(F) * D2R]; }
 export const moonDir = new THREE.Vector3(); export const moonInfo = { phase: 0, lit: 0, waxing: true };
+// eclipses + the night-sky module (skyevents.js): `nudge` 0..1 pulls the moon onto the ecliptic (a rare extra eclipse at a new/full moon),
+// `sun` 0..1 = how much of the sun the moon covers (darkens the day), `moon` 0..1 = how deep the moon is in Earth's shadow (red)
+export const ECLIPSE = { nudge: 0, bOff: 0, sun: 0, moon: 0, pen: 0 };   // bOff: extra solar eclipses aim the moon so it lines up as seen from Vancouver (parallax)
+export const ASTRO = { astro, eqVec, eclToEq, sunEcl, moonEcl, D2R, get moon() { return moon; }, get stars() { return starGroups; } };
 // sunrise / sunset / noon height for the current date (the World tab and seasons use these)
 let riseDoy = -1;
 function computeDayTimes() {
@@ -164,6 +168,7 @@ function drawMoon(lit, waxing) {
 }
 
 let lastEnvHour = -99, lastEnvCloud = -1;
+const _blood = new THREE.Color(0.62, 0.17, 0.07);
 const _su = new THREE.Vector3(), _sv = new THREE.Vector3(), _sf = new THREE.Vector3(), _up = new THREE.Vector3(0, 1, 0);
 export function updateSky(focus) {
   if ((G.doy ?? 200) !== riseDoy) computeDayTimes();
@@ -173,13 +178,14 @@ export function updateSky(focus) {
   const elev = Math.asin(sunDir.y) / D2R;
   G.night = clamp(1 - smooth(-6, 6, elev), 0, 1);
   // the moon: real position + phase
-  const [mlam, mbet] = moonEcl(astro.d), [mra, mdec] = eclToEq(mlam, mbet); eqVec(mra, mdec, moonDir);
+  const [mlam, mbet0] = moonEcl(astro.d), mbet = mbet0 * (1 - ECLIPSE.nudge) + ECLIPSE.bOff * ECLIPSE.nudge, [mra, mdec] = eclToEq(mlam, mbet); eqVec(mra, mdec, moonDir); moonInfo.lam = mlam; moonInfo.bet = mbet;
   const elong = (((mlam - sunEcl(astro.d)) / D2R) % 360 + 360) % 360; moonInfo.lit = (1 - Math.cos(elong * D2R)) / 2; moonInfo.waxing = elong < 180; moonInfo.phase = elong / 360;
   if (Math.abs(moonInfo.phase - drawnPhase) > 0.01) { drawnPhase = moonInfo.phase; drawMoon(moonInfo.lit, moonInfo.waxing); }
   moon.position.copy(camera.position).addScaledVector(moonDir, 330000);
   moon.visible = moonDir.y > -0.05; moon.material.opacity = clamp(0.35 + G.night, 0, 1) * (1 - 0.85 * (G.cloud || 0));
+  moon.material.color.setRGB(1 - 0.25 * ECLIPSE.pen, 1 - 0.25 * ECLIPSE.pen, 1 - 0.2 * ECLIPSE.pen).lerp(_blood, ECLIPSE.moon);   // lunar eclipse: dims in the penumbra, copper-red in the umbra
   // stars turn around the North Star with the sidereal time; they fade in after dusk and hide behind clouds
-  const starA = clamp((G.night - 0.35) / 0.5, 0, 1) * (1 - 0.95 * (G.cloud || 0));
+  const starA = Math.max(clamp((G.night - 0.35) / 0.5, 0, 1), smooth(0.93, 1, ECLIPSE.sun) * 0.9) * (1 - 0.95 * (G.cloud || 0));   // (stars come out in a total solar eclipse)
   for (const s of starGroups) { s.matrix.copy(astro.eq2scene).setPosition(camera.position); s.matrixWorldNeedsUpdate = true; s.material.opacity = starA; s.visible = starA > 0.01; }
   // weather (set by weather.js): cloud 0..1, wet 0..1 (rain), fogW 0..1, flash 0..1 (lightning)
   const cloud = G.cloud || 0, wet = G.wet || 0, fogW = G.fogW || 0, flash = G.flash || 0;
@@ -192,15 +198,15 @@ export function updateSky(focus) {
   sky.position.copy(camera.position);   // the sky travels with you (the map is 100 km long!)
   SKY_LOOK.gold.value = smooth(14, 1, elev) * smooth(-2, 0.5, elev) * (1 - cloud);   // golden hour (sun 14° … 0°)
   SKY_LOOK.dusk.value = smooth(1, -3, elev) * smooth(-11, -5, elev) * (1 - cloud);    // blue hour (sun 0° … -10°)
-  SKY_LOOK.gain.value = 0.88 + 0.12 * (SKY_LOOK.gold.value + SKY_LOOK.dusk.value);
-  SKY_LOOK.night.value = smooth(-7, -13, elev);   // full night (sun 13° below)
+  SKY_LOOK.gain.value = (0.88 + 0.12 * (SKY_LOOK.gold.value + SKY_LOOK.dusk.value)) * (1 - 0.85 * ECLIPSE.sun ** 6);   // totality: deep twilight sky
+  SKY_LOOK.night.value = Math.max(smooth(-7, -13, elev), smooth(0.8, 1, ECLIPSE.sun) * 0.85);   // full night (sun 13° below); eerie twilight in a total eclipse
   SKY_LOOK.pow.value = (1.9 - 1.1 * Math.min(1, cloud * 1.3)) * (1 - SKY_LOOK.night.value) + SKY_LOOK.night.value;   // vivid on clear days, plain grey under overcast, plain at night
-  const day = 1 - G.night;
+  const day = 1 - G.night, eclK = 1 - ECLIPSE.sun * ECLIPSE.sun * 0.97;   // a solar eclipse dims the daylight (barely noticeable until it's nearly total)
   // real sunlight vs skylight: a sunny day is mostly DIRECT sun (shadows ~3-4× darker than sunlit ground). The old balance
   // (sun 4.3, sky fill up to 1.27) made shadows only half as dark: flat "cheap game" lighting. More sun, much less fill.
-  sun.intensity = 5.6 * smooth(-2, 10, elev) * (1 - 0.72 * grey - 0.14 * cloud);
+  sun.intensity = 5.6 * smooth(-2, 10, elev) * (1 - 0.72 * grey - 0.14 * cloud) * eclK;
   sun.color.setHSL(0.075 + 0.04 * smooth(2, 30, elev), (0.95 - 0.55 * smooth(5, 35, elev)) * (1 - cloud * 0.6), 0.55 + 0.38 * smooth(0, 25, elev));   // warm gold-orange low, soft white high
-  hemi.intensity = (0.29 + (0.56 + 0.4 * cloud) * day) * (1 - 0.22 * grey) + flash * 4;   // overcast days stay soft and evenly lit (sky light takes over as the sun fades)
+  hemi.intensity = (0.29 + (0.56 + 0.4 * cloud) * day * eclK) * (1 - 0.22 * grey) + flash * 4;   // overcast days stay soft and evenly lit (sky light takes over as the sun fades)
   hemi.color.setHSL(0.6 - 0.05 * gold, 0.68 * (1 - cloud * 0.55), 0.45 + 0.35 * day);
   hemi.groundColor.setHSL(0.18 - 0.08 * gold, 0.32, 0.32 * (0.4 + 0.6 * day));
   renderer.toneMappingExposure = (0.5 + 0.1 * cloud + 0.45 * G.night) * (1 - 0.2 * grey) + flash * 0.8;   // (lower by day since the sun got stronger: no blown-out white sand/water, deeper blue sky)
