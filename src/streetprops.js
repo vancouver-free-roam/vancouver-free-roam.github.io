@@ -3,7 +3,9 @@
 import * as THREE from 'three';
 import { G, scene, std, hash2 } from './core.js';
 import { isWater } from './terrain.js';
-import { roadGrid, nodeEdges, NX, NZ, nodeY, surfaceY, walkY, buildingAt, inRoadway } from './city.js';
+import { roadGrid, nodeEdges, NX, NZ, nodeY, surfaceY, walkY, buildingAt, inRoadway, crossArm, crosswalkAt } from './city.js';
+import { beep } from './sound.js';
+import { ui } from './ui.js';
 import { setColliders, fromInstances , blockedAt } from './colliders.js';
 import { bake, BX, SPs } from './tint.js';
 
@@ -23,7 +25,6 @@ const sigArm = mk(bake([[new THREE.CylinderGeometry(0.045, 0.075, 1.3, 10).rotat
 const sigBox = mk(bake([[BX, SIGY, 0, 0, 0, 0.34, 0.98, 0.26], [BX, DARK, 0, 0, -0.14, 0.62, 1.24, 0.025], [BX, SIGY, 0, 0, -0.152, 0.66, 1.28, 0.005],
   ...[0.31, 0, -0.31].flatMap(y => [[new THREE.CylinderGeometry(0.15, 0.15, 0.2, 12, 1, true, -Math.PI / 2, Math.PI).rotateX(-Math.PI / 2).translate(0, y + 0.02, 0.22), DARK], [C(0.11, 0.02, 14).rotateX(Math.PI / 2).translate(0, y, 0.135), '#2a2c2e']])]), paint, 900);   // lenses face local +z = toward the approaching cars   // yellow head, black backplate with yellow border, three visors, dark lenses
 const sigLamp = mk(new THREE.CylinderGeometry(0.105, 0.105, 0.03, 14).rotateX(Math.PI / 2), new THREE.MeshStandardMaterial({ color: '#ffffff', emissive: '#ffffff', emissiveIntensity: 1.1 }), 900, true);
-const stripe = mk(new THREE.BoxGeometry(0.5, 0.03, 3).translate(0, 0.02, 0), std('#e9e9e4', { roughness: 0.6 }), 6000);
 const stopPole = mk(bake([[C(0.035, 2.45, 8).translate(0, 1.22, 0), GALV], [BX, GALV, 0, 2.3, -0.04, 0.06, 0.5, 0.03]]), metal, 800);
 const OCT = new THREE.CylinderGeometry(0.38, 0.38, 0.03, 8).rotateX(Math.PI / 2).rotateZ(Math.PI / 8);
 const stopSign = mk(bake([[OCT, '#e8e8e4', 0, 2.3, 0, 1, 1, 1], [OCT, '#b8b8b2', 0, 2.3, -0.02, 1.02, 1.02, 1]]), paint, 800);   // white rim + grey back (the red face + letters are the texture below)
@@ -79,14 +80,14 @@ function rebuild(px, pz) {
       const major = inc.some(q => M.roads[q.r].t <= 4), x0 = NX(node), z0 = NZ(node), ny = nodeY[node];
       for (const q of inc) {
         const rq = M.roads[q.r], other = q.a === node ? q.b : q.a, vx = (NX(other) - x0) / q.len, vz = (NZ(other) - z0) / q.len, hw = rq.w / 2;
-        // zebra crosswalk across this approach
-        if (major || hash2(node, 3) < 0.5) {
-          const d = hw + 2.2, cxw = x0 + vx * Math.min(d, q.len * 0.4), czw = z0 + vz * Math.min(d, q.len * 0.4), yaw = Math.atan2(vx, vz);
-          if (major) crossings.push({ node, ns: Math.abs(vz) > Math.abs(vx), ax: cxw - vz * (hw + 1.3), az: czw + vx * (hw + 1.3), bx: cxw + vz * (hw + 1.3), bz: czw - vx * (hw + 1.3) });
-          for (let s = -hw + 0.5; s <= hw - 0.4 && n.st < 6000; s += 1.0) { const sx = cxw - vz * s, sz = czw + vx * s; put(stripe, n.st++, sx, ground(sx, sz, ny), sz, yaw); }
+        // the crosswalk itself is painted by the road shader (city.js MARK_GLSL); people waiting at a light use its centre line
+        const ca = crossArm(node, q);
+        if (major && ca && ca.style) {
+          const d = Math.min(ca.k + 2.1, q.len * 0.4), cxw = x0 + vx * d, czw = z0 + vz * d;
+          crossings.push({ node, ns: Math.abs(vz) > Math.abs(vx), ax: cxw - vz * (hw + 1.3), az: czw + vx * (hw + 1.3), bx: cxw + vz * (hw + 1.3), bz: czw - vx * (hw + 1.3) });
         }
         // a signal (or stop sign) on the right-hand corner of each approach
-        const kx = x0 + vx * (hw + 3) - vz * (hw + 1.2), kz = z0 + vz * (hw + 3) + vx * (hw + 1.2); if (!free(kx, kz)) continue; mark(kx, kz, 0.4);
+        const kd = ca ? ca.k + 0.8 : hw + 3, kx = x0 + vx * kd - vz * (hw + 1.2), kz = z0 + vz * kd + vx * (hw + 1.2);   // on the corner at the crosswalk / stop bar if (!free(kx, kz)) continue; mark(kx, kz, 0.4);
         const ky = ground(kx, kz, ny), face = Math.atan2(vx, vz);
         if (major && n.sig < 900) {
           const i = n.sig++, armYaw = Math.atan2(vz, -vx);   // arm reaches out over the lane, light faces the approaching cars
@@ -112,7 +113,7 @@ function rebuild(px, pz) {
   }
   const set = (m, c) => { m.count = c; m.instanceMatrix.needsUpdate = true; if (m.instanceColor) m.instanceColor.needsUpdate = true; };
   for (const m of [sigPole, sigArm, sigBox, sigLamp]) set(m, n.sig);
-  set(stripe, n.st); for (const m of [stopPole, stopSign, stopFace]) set(m, n.stop); for (const m of [hydrant, hydCap]) set(m, n.hyd);
+  for (const m of [stopPole, stopSign, stopFace]) set(m, n.stop); for (const m of [hydrant, hydCap]) set(m, n.hyd);
   for (const m of [benchSeat, benchBack, benchLegs]) set(m, n.bench); set(bin, n.bin); for (const m of [meter, meterHead]) set(m, n.met);
   const cl = []; fromInstances(sigPole, 0.15, 5, cl); fromInstances(stopPole, 0.08, 2.4, cl, { brk: 5, kind: 'tip', parts: [stopSign, stopFace] }); fromInstances(hydrant, 0.22, 0.75, cl, { brk: 6, kind: 'hydrant', parts: [hydCap] }); fromInstances(benchSeat, 0.6, 0.9, cl); fromInstances(bin, 0.3, 1, cl, { brk: 4, kind: 'fly' }); fromInstances(meter, 0.08, 1.4, cl, { brk: 5, kind: 'tip', parts: [meterHead] }); setColliders('streetprops', cl);
   lastPhase = -1;
@@ -129,8 +130,20 @@ export function isSignalNode(node) {
 const GREEN = new THREE.Color('#22e05a'), YELLOW = new THREE.Color('#ffc21a'), RED = new THREE.Color('#ff2a2a');
 let lastPhase = -1;
 export function signalState(node, ns) { const t = ((G.t + hash2(node, 9) * 40) % 40) / 40, a = t < 0.42 ? 'g' : t < 0.5 ? 'y' : 'r'; return ns ? a : (t >= 0.5 && t < 0.92 ? 'g' : t >= 0.92 ? 'y' : 'r'); }
+// Surprises on two painted crossings (city.js MARK_GLSL): the piano-key crosswalk by the Orpheum plays a note for every key
+// you step on (white keys = C major scale, walking across plays a run), and the Davie & Bute rainbow crosswalk says hi.
+const SCALE = [261.6, 293.7, 329.6, 349.2, 392.0, 440.0, 493.9];
+let lastKey = null, told = { 3: false, 4: false }, pcT = 0;
+function paintedCrossing(pl) {
+  if (pl.vehicle || ++pcT % 3) return;
+  const c = crosswalkAt(pl.x, pl.z);
+  if (!c || c.style < 3) { lastKey = null; return; }
+  if (c.style === 4 && c.key !== lastKey) { lastKey = c.key; const k = ((c.key % 7) + 7) % 7, oct = Math.floor(c.key / 7) % 3; beep([SCALE[k] * 2 ** oct], 0.45, 'triangle', 0.07); }
+  if (!told[c.style]) { told[c.style] = true; ui.toast(c.style === 4 ? '🎹 Piano crossing!' : '🌈 Rainbow crossing', c.style === 4 ? 'Every key plays a note. Walk across slowly for a scale… or run for a glissando.' : 'The Davie Village rainbow crosswalks have been painted here since 2013, the first permanent ones in Canada.', 4500); }
+}
 export function updateStreetProps(pl) {
   if (Math.abs(pl.x - cx) > 120 || Math.abs(pl.z - cz) > 120) rebuild(pl.x, pl.z);
+  paintedCrossing(pl);
   const ph = Math.floor(G.t * 2); if (ph === lastPhase) return; lastPhase = ph;
   // the lit lens moves: red on top, yellow in the middle, green at the bottom
   for (const l of lamps) { const s = signalState(l.node, l.ns); sigLamp.setColorAt(l.i, s === 'g' ? GREEN : s === 'y' ? YELLOW : RED); put(sigLamp, l.i, l.x, l.y + (s === 'r' ? 0.31 : s === 'g' ? -0.31 : 0), l.z, l.face); }

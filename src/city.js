@@ -136,9 +136,11 @@ function sidewalk(ctx, w, h) {
   for (let i = 0; i < 12; i++) { ctx.fillStyle = `rgba(${Math.random() < 0.5 ? '0,0,0' : '255,255,255'},.06)`; ctx.fillRect(Math.random() * w, Math.random() * h, 6 + Math.random() * 20, 6 + Math.random() * 20); }
 }
 const TEX = {
-  arterial: canvasTex(512, 512, (c, w, h) => { asphalt(c, w, h, '#5b5d60'); c.fillStyle = '#e2b93b'; c.fillRect(w / 2 - 6, 0, 4, h); c.fillRect(w / 2 + 2, 0, 4, h); c.fillStyle = '#ddd'; for (const x of [w * 0.25, w * 0.75]) c.fillRect(x - 2, 0, 4, h * 0.45); c.fillStyle = '#eee'; c.fillRect(3, 0, 3, h); c.fillRect(w - 6, 0, 3, h); }),
+  // plain asphalt only: lane lines, centre lines, crosswalks, stop bars and arrows are painted by the road shader
+  // (MARK_GLSL), which knows where every junction is, so paint never runs through a junction or under a crosswalk
+  arterial: canvasTex(512, 512, (c, w, h) => { asphalt(c, w, h, '#5b5d60'); }),
   local: canvasTex(512, 512, (c, w, h) => { asphalt(c, w, h, '#636568'); }),   // worn mid-grey Vancouver asphalt (was near-black on screen)
-  oneway: canvasTex(512, 512, (c, w, h) => { asphalt(c, w, h, '#5c5e61'); c.fillStyle = '#e8e8e2'; for (const x of [w / 3, w * 2 / 3]) c.fillRect(x - 2, 0, 4, h * 0.3); c.fillRect(10, 0, 3, h); c.fillRect(w - 13, 0, 3, h); }),
+  oneway: canvasTex(512, 512, (c, w, h) => { asphalt(c, w, h, '#5c5e61'); }),
   path: canvasTex(128, 128, (c, w, h) => { asphalt(c, w, h, '#a9a69d'); c.strokeStyle = 'rgba(0,0,0,.15)'; c.beginPath(); c.moveTo(0, h / 2); c.lineTo(w, h / 2); c.stroke(); }),
   gravel: canvasTex(128, 128, (c, w, h) => { c.fillStyle = '#a89c86'; c.fillRect(0, 0, w, h); for (let i = 0; i < 1600; i++) { const v = 90 + Math.random() * 110; c.fillStyle = `rgb(${v},${v * 0.95},${v * 0.85})`; c.fillRect(Math.random() * w, Math.random() * h, 1 + Math.random() * 2.5, 1 + Math.random() * 2.5); } }),
   board: canvasTex(128, 128, (c, w, h) => { for (let y = 0; y < h; y += 16) { const v = 105 + Math.random() * 40; c.fillStyle = `rgb(${v},${v * 0.72},${v * 0.48})`; c.fillRect(0, y, w, 14); c.fillStyle = 'rgba(30,20,10,.8)'; c.fillRect(0, y + 14, w, 2); c.fillStyle = 'rgba(40,30,20,.35)'; c.fillRect(Math.random() * w, y + 4, 30, 2); } }),
@@ -194,19 +196,80 @@ export function updateRoadFx(dt) {
 }
 export const _roadFx = { HEAT, LAMP };   // tests: _roadFx.HEAT.value = 1 forces the mirage
 function smoothstepJS(a, b, x) { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); }
+// Road markings (2026-11-30), painted per pixel from the street ribbon's `aMk` attribute (see markPieces):
+//   x = metres past the curb line of the junction BEHIND (start of this piece), y = metres before the curb line of the
+//   junction AHEAD, z = code (crosswalk style behind + 8·ahead, + 64 stop bar behind, + 128 stop bar ahead, + 256·kind),
+//   w = street width. Crosswalk styles: 1 two lines, 2 zebra ladder, 3 rainbow (Davie & Bute), 4 piano keys.
+//   Kinds: 1 two-way arterial (yellow centre line + dashed lanes + arrows), 2 one-way multi-lane, 3 one-way plain, 0 plain.
+// Layout from the cross street's curb outward: crosswalk 0.6–3.6 m, stop bar 1 m behind it, then the lane lines.
+// Nothing is painted inside the junction box (z < 0), so lines stop at the stop bar and never cross other paint.
+const MARK_ON = { value: 1 };   // tests: _markDebug.MARK_ON.value = 0 turns the paint off (A/B frame time)
+const MARK_GLSL = `
+varying vec4 vMk; varying vec2 vLA; uniform float uMarkOn;
+// coverage of [a, b] at x, filtered over one pixel (wd = the pixel's size in x's units): crisp up close, no shimmer far away
+float mB(float x, float a, float b, float wd) { return clamp(min(min(x - a, b - x) / wd + 0.5, (b - a) / wd), 0.0, 1.0); }
+vec4 roadPaint() {
+  float l = vLA.x, al = vLA.y; bool endA = vMk.y < vMk.x; float z = endA ? vMk.y : vMk.x;
+  float fl = max(fwidth(l), 1e-4), fz = max(fwidth(z), 1e-4), fa = max(fwidth(al), 1e-4);   // derivatives once, in uniform control flow
+  float w = vMk.w; if (w < 0.5 || uMarkOn < 0.5 || z < 0.0) return vec4(0.0);   // no paint inside the junction box
+  float c = floor(vMk.z + 0.5), kind = floor(c / 256.0);
+  if (z > 13.6 && (kind < 0.5 || kind > 2.5)) return vec4(0.0);   // plain asphalt mid-block (most of the screen): done
+  float cw = endA ? mod(floor(c / 8.0), 8.0) : mod(c, 8.0), st = endA ? mod(floor(c / 128.0), 2.0) : mod(floor(c / 64.0), 2.0);
+  float hw = w * 0.5, side = endA ? l : -l;   // side > 0 on the lanes driving toward this junction
+  vec3 WH = vec3(0.72), YE = vec3(0.74, 0.47, 0.05); vec4 o = vec4(0.0);
+  float far = smoothstep(0.05, 0.25, fl);   // fine stripes fade to their average far away
+  float cw0 = 0.6, cw1 = 3.6, sb0 = cw > 0.5 ? cw1 + 1.0 : 1.0, sb1 = sb0 + 0.45, zl = sb1;
+  if (z < zl + 0.1) {   // crosswalk + stop bar zone
+    float inW = mB(l, -hw + 0.3, hw - 0.3, fl);
+    if (cw > 0.5 && z < cw1 + 0.2) {
+      float inZ = mB(z, cw0, cw1, fz);
+      if (cw < 1.5) o = vec4(WH, (mB(z, cw0, cw0 + 0.2, fz) + mB(z, cw1 - 0.2, cw1, fz)) * inW);
+      else if (cw < 2.5) { float u = fract((l + hw) / 1.2) * 1.2; o = vec4(WH, mix(mB(u, 0.3, 0.9, fl), 0.5, far) * inZ * inW); }
+      else if (cw < 3.5) { float b = clamp(floor((z - cw0) / (cw1 - cw0) * 6.0), 0.0, 5.0);
+        vec3 rc = b < 0.5 ? vec3(0.62, 0.03, 0.03) : b < 1.5 ? vec3(0.75, 0.24, 0.02) : b < 2.5 ? vec3(0.78, 0.62, 0.03) : b < 3.5 ? vec3(0.03, 0.33, 0.07) : b < 4.5 ? vec3(0.03, 0.12, 0.5) : vec3(0.24, 0.04, 0.34);
+        o = vec4(rc, inZ * inW); }
+      else {   // piano keys: white keys across the street, black keys (C# D# F# G# A#) on the half nearest the junction
+        float kw = 0.9, kx = (l + hw) / kw, ki = floor(kx), fu = fract(kx) * kw, m0 = mod(ki, 7.0), m1 = mod(ki - 1.0, 7.0);
+        float blk = ((m0 != 2.0 && m0 != 6.0) ? mB(fu, kw - 0.26, kw + 1.0, fl) : 0.0) + ((m1 != 2.0 && m1 != 6.0) ? mB(fu, -1.0, 0.26, fl) : 0.0);
+        blk = clamp(blk, 0.0, 1.0) * mB(z, cw0, cw0 + 1.8, fz) * (1.0 - far);
+        o = vec4(mix(WH * 1.05, vec3(0.015), blk), max(mix(mB(fu, 0.05, kw - 0.05, fl), 0.9, far), blk) * inZ * inW); }
+    }
+    if (st > 0.5) o = mix(o, vec4(WH, 1.0), mB(z, sb0, sb1, fz) * (kind > 1.5 ? inW : mB(side, 0.15, hw - 0.3, fl)));
+    return o;
+  }
+  if (kind < 0.5 || kind > 2.5) return o;
+  float dash = mB(mod(al, 9.0), 0.0, 3.0, fa), a = 0.0;
+  if (kind < 1.5) {   // two-way: yellow centre line (double on wide streets), dashed white lane lines every 3.3 m, arrows
+    float al2 = abs(l), per = clamp(floor((hw - 0.5) / 3.3), 1.0, 3.0);
+    o = vec4(YE, w >= 9.0 ? mB(al2, 0.08, 0.2, fl) : mB(l, -0.06, 0.06, fl));
+    float k = clamp(floor(al2 / 3.3 + 0.5), 1.0, max(per - 1.0, 1.0));
+    if (per > 1.5) a = mB(al2, 3.3 * k - 0.06, 3.3 * k + 0.06, fl) * dash;
+    if (per > 1.5 && vMk.x + vMk.y > 30.0 && z < zl + 8.0 && side > 0.0 && floor(side / 3.3) < per) {   // straight-ahead arrow in each approach lane
+      float dx = abs(side - (floor(side / 3.3) + 0.5) * 3.3), zz = z - zl - 2.0;
+      float head = zz > 0.0 && zz < 1.6 ? mB(dx, -1.0, 0.45 * zz / 1.6, fl) : 0.0, shaft = mB(zz, 1.6, 5.4, fz) * mB(dx, -1.0, 0.09, fl);
+      a = max(a, max(head, shaft) * (1.0 - far));
+    }
+  } else {   // one-way: equal lanes, dashed lines between them
+    float n = clamp(floor(w / 3.3 + 0.3), 2.0, 5.0), lw = w / n, k = clamp(floor((l + hw) / lw + 0.5), 1.0, n - 1.0), lb = -hw + lw * k;
+    a = mB(l, lb - 0.06, lb + 0.06, fl) * dash;
+  }
+  return mix(o, vec4(WH, 1.0), a);
+}
+`;
 for (const k of ['arterial', 'local', 'oneway', 'path', 'trail', 'gravel', 'board', 'steps', 'cycle', 'walk']) ROAD_MATS[k].customProgramCacheKey = () => 'road-' + k;   // each road kind compiles its own shader (three.js would otherwise reuse the first one for all)
 for (const k of ['arterial', 'local', 'oneway', 'path', 'trail', 'gravel', 'board', 'steps', 'cycle', 'walk']) ROAD_MATS[k].onBeforeCompile = sh => {
   sh.uniforms.uRoadLift = ROAD_LIFT;
   sh.uniforms.uSnowLine = SNOW_U.line; sh.uniforms.uCitySnow = SNOW_U.city;
-  sh.uniforms.tLamp = LAMP.tex; sh.uniforms.uLampRect = LAMP.rect; sh.uniforms.uHeat = HEAT; sh.uniforms.uRoadT = ROAD_T;
-  sh.vertexShader = 'uniform float uRoadLift;\nvarying vec3 vRw;\n' + sh.vertexShader.replace('#include <project_vertex>', `{ vec3 rw = (modelMatrix * vec4(transformed, 1.0)).xyz; float rd = distance(cameraPosition, rw); transformed.y += max(0.0, rd - 150.0) * ${k === 'walk' || k === 'path' ? '0.0011' : '0.0016'} * uRoadLift; }
+  sh.uniforms.uMarkOn = MARK_ON; sh.uniforms.tLamp = LAMP.tex; sh.uniforms.uLampRect = LAMP.rect; sh.uniforms.uHeat = HEAT; sh.uniforms.uRoadT = ROAD_T;
+  const street = k === 'arterial' || k === 'local' || k === 'oneway';
+  sh.vertexShader = 'uniform float uRoadLift;\nvarying vec3 vRw;\n' + (street ? 'attribute vec4 aMk;\nvarying vec4 vMk;\nvarying vec2 vLA;\n' : '') + sh.vertexShader.replace('#include <project_vertex>', `{ vec3 rw = (modelMatrix * vec4(transformed, 1.0)).xyz; float rd = distance(cameraPosition, rw); transformed.y += max(0.0, rd - 150.0) * ${k === 'walk' || k === 'path' ? '0.0011' : '0.0016'} * uRoadLift; }
 #include <project_vertex>
-vRw = (modelMatrix * vec4(transformed, 1.0)).xyz;`);
+vRw = (modelMatrix * vec4(transformed, 1.0)).xyz;${street ? '\nvMk = aMk; vLA = vec2((uv.x - 0.5) * aMk.w, uv.y * 12.5);' : ''}`);
   // snow: trails and sidewalks above the snow line (or in a city snowfall) are snowy with packed tracks; streets stay ploughed
   // but get snowy edges + slush
   const trail = k === 'path' || k === 'walk' || k === 'cycle' || k === 'trail' || k === 'gravel' || k === 'board' || k === 'steps', wild = k === 'trail' || k === 'gravel';
-  const street = k === 'arterial' || k === 'local' || k === 'oneway';
-  sh.fragmentShader = 'varying vec3 vRw; uniform float uSnowLine; uniform float uCitySnow; uniform sampler2D tLamp; uniform vec4 uLampRect; uniform float uHeat; uniform float uRoadT;\n' + PARK_GLSL + 'float rsH(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }\n' + sh.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
+  sh.fragmentShader = 'varying vec3 vRw; uniform float uSnowLine; uniform float uCitySnow; uniform sampler2D tLamp; uniform vec4 uLampRect; uniform float uHeat; uniform float uRoadT;\n' + PARK_GLSL + 'float rsH(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }\n' + (street ? MARK_GLSL : '') + sh.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
+    ${street ? '{ vec4 pm = roadPaint(); if (pm.a > 0.003) diffuseColor.rgb = mix(diffuseColor.rgb, pm.rgb, pm.a * (0.8 + 0.2 * rsH(floor(vRw.xz * 5.0)))); }' : ''}
     { float n = rsH(floor(vRw.xz * 0.7)) * 0.5 + rsH(floor(vRw.xz * 0.08)) * 0.5;
       float sm = smoothstep(parkSnow(vRw, uSnowLine) - 40.0, parkSnow(vRw, uSnowLine) + 40.0, vRw.y + (n - 0.5) * 120.0), s = max(sm, uCitySnow * 0.85);
       ${wild || k === 'path' ? 'if (sm > 0.55) discard;' : ''}
@@ -235,13 +298,16 @@ const CHUNK = 500;
 const buckets = new Map();
 function bucket(x, z, mat) {
   const k = mat + '|' + Math.floor(x / CHUNK) + ',' + Math.floor(z / CHUNK);
-  let b = buckets.get(k); if (!b) buckets.set(k, b = { mat, pos: [], uv: [], idx: [] }); return b;
+  let b = buckets.get(k); if (!b) buckets.set(k, b = { mat, pos: [], uv: [], idx: [], mk: STREET_MATS.has(mat) ? [] : null }); return b;
 }
-// Ribbon along polyline pts [{x,z,y}], from lateral offset l0 to l1, v scaled by vScale
-function ribbon(pts, l0, l1, mat, vScale = 0.1, uFlip = false) {
+const STREET_MATS = new Set(['arterial', 'local', 'oneway']), NO_MK = [999, 999, 0, 0];
+// Ribbon along polyline pts [{x,z,y}], from lateral offset l0 to l1, v scaled by vScale (v starts at v0);
+// street ribbons also carry the marking attribute from mk(point) (see MARK_GLSL)
+function ribbon(pts, l0, l1, mat, vScale = 0.1, uFlip = false, v0 = 0, mk = null) {
   if (pts.length < 2) return;
   const b = bucket(pts[0].x, pts[0].z, mat), base = b.pos.length / 3;
-  let dist = 0;
+  if (b.mk) for (const p of pts) { const m = mk ? mk(p) : NO_MK; b.mk.push(...m, ...m); }
+  let dist = v0 / vScale;
   for (let i = 0; i < pts.length; i++) {
     const p = pts[i], q = pts[Math.min(i + 1, pts.length - 1)], o = pts[Math.max(i - 1, 0)];
     let dx = q.x - o.x, dz = q.z - o.z; const L = Math.hypot(dx, dz) || 1; dx /= L; dz /= L;
@@ -259,6 +325,7 @@ function flushBuckets(tiled = false) {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(b.pos, 3));
     geo.setAttribute('uv', new THREE.Float32BufferAttribute(b.uv, 2));
+    if (b.mk) geo.setAttribute('aMk', new THREE.Float32BufferAttribute(b.mk, 4));
     geo.setIndex(b.idx);
     geo.computeVertexNormals();
     // ribbons can be wound either way: force normals up
@@ -381,14 +448,171 @@ function bridgeClearance(r, out) {
 
 export const _roadDebug = { roadPoints, nodeY };   // tests: drawn road heights
 const roadTiles = new Map();
-// cut a sidewalk short at a junction: it stops at the corner (half the widest crossing street + a little)
-function trimAtJunctions(r, pts) {
-  const cut = node => { let w = 0, n = 0; for (const e of nodeEdges[node]) { const q = M.roads[e.r]; if (q === r || q.t > 6) continue; n++; w = Math.max(w, q.w); } return n ? w / 2 + 1.2 : 0; };
-  const c0 = cut(r.p[0]), c1 = cut(r.p[r.p.length - 1]); if (!c0 && !c1) return pts;
-  const cum = [0]; for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z));
-  const L = cum[cum.length - 1]; if (L < c0 + c1 + 2) return [];
-  const at = s => { let i = 1; while (i < cum.length - 1 && cum[i] < s) i++; const t = (s - cum[i - 1]) / (cum[i] - cum[i - 1] || 1), a = pts[i - 1], b = pts[i]; return { x: a.x + (b.x - a.x) * t, z: a.z + (b.z - a.z) * t, y: a.y + (b.y - a.y) * t, d: a.d }; };
-  const out = [at(c0)]; for (let i = 0; i < pts.length; i++) if (cum[i] > c0 && cum[i] < L - c1) out.push(pts[i]); out.push(at(L - c1)); return out;
+// ---- road markings: junction zones (2026-11-30) ----
+// Every street (t ≤ 5, not a bridge) is sampled every metre along its length: wherever its cross-section touches another
+// street's carriageway (a crossing, a T, the second node of a split OSM junction, a dual carriageway, a slip lane), that
+// stretch is a "zone" with no paint in it. The paint between two zones is laid out from the zone edges (= the other
+// street's curb line, so it's exact for skewed junctions and wide-meets-narrow): crosswalk, stop bar, then the lane lines.
+// Sidewalks stop at the zone edges, or 2.6 m further where a more important street's sidewalk turns the corner (no overlap).
+// Zones where the other street only merges at a shallow angle (slip lanes, on-ramps) get no crosswalk and no stop bar.
+const JI = new Map(), markRank = r => (6 - r.t) * 100 + r.w;
+const SPECIAL = { rainbow: [-970.3, 134.1], piano: [-30.4, 367.6] };   // (map x, z) Davie & Bute rainbow crosswalks; piano keys by the Orpheum (Smithe & Seymour, a split junction: both nodes)
+let specialNode = null;
+const isJNode = n => nodeEdges[n].filter(q => M.roads[q.r].t <= 5 && q.len > 2).length >= 3;
+function findSpecial() {
+  specialNode = {};
+  for (const [name, [x, z]] of Object.entries(SPECIAL)) {
+    for (const e of roadGrid.near(x, z, 15, [])) for (const n of [e.a, e.b]) if (isJNode(n) && Math.hypot(NX(n) - x, NZ(n) - z) < 12) specialNode[n] = name === 'rainbow' ? 3 : 4;
+  }
+}
+export function junctionInfo(node) {   // a junction node and its crosswalk style (null if not a junction)
+  let J = JI.get(node); if (J !== undefined) return J;
+  if (!isJNode(node)) { JI.set(node, null); return null; }
+  if (!specialNode) findSpecial();
+  const major = nodeEdges[node].some(q => M.roads[q.r].t <= 4), h = hash2(node, 7);
+  J = { node, major, style: specialNode[node] || (major ? 2 : h < 0.3 ? 1 : h < 0.42 ? 2 : 0) };   // arterials: zebra ladders; side streets: two lines, a ladder or nothing
+  JI.set(node, J); return J;
+}
+// interval of l in [I0, I1] where a + b·l lies in [p, q]
+const lin = (a, b, p, q, I) => { if (Math.abs(b) < 1e-9) { if (a < p || a > q) I[0] = 1, I[1] = 0; return; } let u = (p - a) / b, v = (q - a) / b; if (u > v) [u, v] = [v, u]; I[0] = Math.max(I[0], u); I[1] = Math.min(I[1], v); };
+const _I = [0, 0], _mq = [], _mn = [], MD = new Map();
+const markable = q => q.t <= 5;   // (bridges too: some street pieces at a junction are mapped as bridges; heights are compared below)
+function markData(ri) {   // the junction zones along street ri and the paint of each stretch between them (cached)
+  let D = MD.get(ri); if (D) return D;
+  const r = M.roads[ri], n = r.p.length, sN = [0];
+  for (let i = 1; i < n; i++) sN.push(sN[i - 1] + Math.hypot(NX(r.p[i]) - NX(r.p[i - 1]), NZ(r.p[i]) - NZ(r.p[i - 1])));
+  const Ltot = sN[n - 1], hw = r.w / 2, kind = r.t <= 4 ? (r.o ? (r.w >= 8 ? 2 : 3) : 1) : r.o ? 3 : 0, zones = [];
+  if (r.t <= 6 && Ltot > 0.5) {   // (back lanes too: their asphalt stops at the street's edge instead of covering its crosswalk)
+    const own = new Set(r.p), cont = q => own.has(q) && !isJNode(q);   // a node where this street just continues into the next OSM way
+    const sect = s => { let i = 1; while (i < n - 1 && sN[i] < s) i++; const a = r.p[i - 1], b = r.p[i], L = sN[i] - sN[i - 1] || 1, t = clamp((s - sN[i - 1]) / L, 0, 1); return { i, x: NX(a) + (NX(b) - NX(a)) * t, z: NZ(a) + (NZ(b) - NZ(a)) * t, y: nodeY[a] + (nodeY[b] - nodeY[a]) * t, ux: (NX(b) - NX(a)) / L, uz: (NZ(b) - NZ(a)) / L }; };
+    const cand = [null];   // other streets' segments near each segment of this one (one grid query per segment)
+    for (let i = 1; i < n; i++) {
+      const a = r.p[i - 1], b = r.p[i], L = sN[i] - sN[i - 1];
+      cand.push(roadGrid.near((NX(a) + NX(b)) / 2, (NZ(a) + NZ(b)) / 2, L / 2 + hw + 1, _mq).filter(e => e.r !== ri && markable(M.roads[e.r]) && !cont(e.a) && !cont(e.b)));
+    }
+    const hits = (s, Z) => {   // does the cross-section at s touch another street? (adds the streets + crossing angle to Z)
+      const c = sect(s), nx = -c.uz, nz = c.ux; let hit = false;
+      for (const e of cand[c.i]) {
+        const q = M.roads[e.r];
+        const ax = NX(e.a), az = NZ(e.a), L = e.len || 1, vx = (NX(e.b) - ax) / L, vz = (NZ(e.b) - az) / L, qx = c.x - ax, qz = c.z - az;
+        _I[0] = -hw; _I[1] = hw; lin(qx * vx + qz * vz, nx * vx + nz * vz, 0, L, _I); lin(-qx * vz + qz * vx, -nx * vz + nz * vx, -q.w / 2, q.w / 2, _I);
+        if (_I[0] > _I[1]) continue;
+        if (r.b || r.fx || q.b || q.fx) { const tt = clamp((qx * vx + qz * vz) / L, 0, 1); if (Math.abs(c.y - nodeY[e.a] - (nodeY[e.b] - nodeY[e.a]) * tt) > 3) continue; }   // one passes over the other: not a junction
+        hit = true; if (Z) { Z.roads.add(e.r); Z.sin = Math.max(Z.sin, Math.abs(c.ux * vz - c.uz * vx)); }
+      }
+      return hit;
+    };
+    const edge = (lo, hi, inAtLo) => { for (let k = 0; k < 7; k++) { const m = (lo + hi) / 2; if (hits(m) === inAtLo) lo = m; else hi = m; } return inAtLo ? lo : hi; };   // where in/out flips (±1 cm)
+    let cur = null, prev = 0;
+    for (let s = 0; ; s = Math.min(Ltot, s + 1)) {
+      const Z = cur || { s: 0, e: 0, roads: new Set(), sin: 0 }, h = hits(s, Z);
+      if (h && !cur) { cur = Z; cur.s = s > 0 ? edge(prev, s, false) : 0; }
+      if (!h && cur) { cur.e = edge(prev, s, true); zones.push(cur); cur = null; }
+      prev = s; if (s >= Ltot) break;
+    }
+    if (cur) { cur.e = Ltot; zones.push(cur); }
+    for (let i = zones.length - 1; i > 0; i--) if (zones[i].s - zones[i - 1].e < 1.5) { const a = zones[i - 1], b = zones.splice(i, 1)[0]; a.e = b.e; for (const q of b.roads) a.roads.add(q); a.sin = Math.max(a.sin, b.sin); }
+    const hwy = r.rg && r.t <= 2;   // highways: no crosswalks / stop bars
+    for (const Z of zones) {
+      // the junction this zone belongs to (nearest junction node of this street or of the streets it touches)
+      const m = sect((Z.s + Z.e) / 2); let J = null, bd = 30;
+      for (const e of roadGrid.near(m.x, m.z, 25, _mn)) { if (e.r !== ri && !Z.roads.has(e.r)) continue; for (const q of [e.a, e.b]) { const j = junctionInfo(q); if (!j) continue; const d = Math.hypot(NX(q) - m.x, NZ(q) - m.z); if (d < bd) { bd = d; J = j; } } }
+      const cross = Z.sin > 0.5 && !hwy && r.t <= 5;   // a real crossing / T (not a slip lane merging alongside)
+      Z.style = cross ? (J ? J.style : [...Z.roads].some(q => M.roads[q].t <= 4) || r.t <= 4 ? 2 : 0) : 0; Z.stop = cross; Z.major = J ? J.major : r.t <= 4;
+      Z.walk = [...Z.roads].some(q => hasWalk(M.roads[q]) && markRank(M.roads[q]) > markRank(r)) ? 2.6 : 0;
+      delete Z.roads;
+    }
+  }
+  const segs = [];
+  for (let k = 0; k <= zones.length; k++) {
+    const Zi = zones[k - 1] || null, Zj = zones[k] || null;
+    const sa = Zi ? (Zi.s + Zi.e) / 2 : 0, sb = Zj ? (Zj.s + Zj.e) / 2 : Ltot; if (sb - sa < 0.05) continue;
+    const room = (Zj ? Zj.s : Ltot) - (Zi ? Zi.e : 0);
+    let cwB = Zi ? Zi.style : 0, cwA = Zj ? Zj.style : 0, stB = Zi && Zi.stop && !r.o ? 1 : 0, stA = Zj && Zj.stop ? 1 : 0;
+    if (room < (cwB ? 5.5 : 1.8) + (cwA ? 5.5 : 1.8) + 3) cwB = cwA = 0;   // a short link between two close junctions (dual carriageways): no crosswalks in the median
+    if (room < 4.5) stB = stA = 0;
+    segs.push({ sa, sb, Zi, Zj, cwB, cwA, stB, stA, code: cwB + 8 * cwA + 64 * stB + 128 * stA + 256 * kind });
+  }
+  D = { zones, segs, kind, sN, Ltot }; MD.set(ri, D); return D;
+}
+const segAt = (D, s) => D.segs.find(q => s >= q.sa - 0.01 && s <= q.sb + 0.01);
+const zOf = (g, s) => { const zB = g.Zi ? s - g.Zi.e : 999, zA = g.Zj ? g.Zj.s - s : 999; return zA < zB ? { z: zA, cw: g.cwA, st: g.stA, end: 1 } : { z: zB, cw: g.cwB, st: g.stB, end: -1 }; };
+// CPU copy of what MARK_GLSL paints at (s along street ri, l across it): null, or 'cross' | 'stop' | 'line'  (tools/markcheck.js scan)
+function paintAt(ri, s, l) {
+  const r = M.roads[ri], D = markData(ri), hw = r.w / 2; if (Math.abs(l) > hw) return null;
+  const g = segAt(D, s); if (!g) return null;
+  const { z, cw, st, end } = zOf(g, s), side = end * l; if (z < 0) return null;
+  if (cw && z >= 0.6 && z <= 3.6 && Math.abs(l) < hw - 0.3) return 'cross';
+  const sb0 = cw ? 4.6 : 1.0;
+  if (st && z >= sb0 && z <= sb0 + 0.45 && (D.kind >= 2 || side > 0.15)) return 'stop';
+  if (z > sb0 + 0.45) {
+    const al = Math.abs(l);
+    if (D.kind === 1) { const per = clamp(Math.floor((hw - 0.5) / 3.3), 1, 3); if (al < (r.w >= 9 ? 0.2 : 0.06)) return 'line'; for (let i = 1; i < per; i++) if (Math.abs(al - 3.3 * i) < 0.06) return 'line'; }
+    if (D.kind === 2) { const nl = clamp(Math.floor(r.w / 3.3 + 0.3), 2, 5); for (let i = 1; i < nl; i++) if (Math.abs(l + hw - r.w * i / nl) < 0.06) return 'line'; }
+  }
+  return null;
+}
+export const _markDebug = { junctionInfo, markData, paintAt, MARK_ON };
+// streetprops: where the crosswalk across arm e of junction `node` is ({ k = metres from the node to the cross street's curb, style }), or null
+export function crossArm(node, e) {
+  const r = M.roads[e.r]; if (!markable(r)) return null;
+  const D = markData(e.r), ahead = e.a === node, s0 = ahead ? e.s0 : e.s0 + e.len;
+  const Z = D.zones.find(q => s0 >= q.s - 3 && s0 <= q.e + 3); if (!Z) return null;
+  const g = D.segs.find(q => ahead ? q.Zi === Z : q.Zj === Z);
+  return { k: Math.max(0, ahead ? Z.e - s0 : s0 - Z.s), style: g ? (ahead ? g.cwB : g.cwA) : 0, major: Z.major };
+}
+// on a painted crosswalk here? → { style, key (piano key index across the street) } or null  (streetprops: the piano plays)
+const _ca = [];
+export function crosswalkAt(x, z) {
+  for (const e of roadGrid.near(x, z, 1, _ca)) {
+    const r = M.roads[e.r]; if (!markable(r)) continue;
+    const ax = NX(e.a), az = NZ(e.a), dx = NX(e.b) - ax, dz = NZ(e.b) - az, L = Math.hypot(dx, dz) || 1, t = clamp(((x - ax) * dx + (z - az) * dz) / (L * L), 0, 1);
+    const l = ((x - ax) * -dz + (z - az) * dx) / L; if (Math.hypot(x - ax - dx * t, z - az - dz * t) > r.w / 2) continue;
+    const s = e.s0 + t * e.len; if (paintAt(e.r, s, l) !== 'cross') continue;
+    return { style: zOf(segAt(markData(e.r), s), s).cw, key: Math.floor((l + r.w / 2) / 0.9) };
+  }
+  return null;
+}
+// a street's ribbon pieces (one per stretch between zones, cut in the middle of each zone) with the paint attribute, + sidewalk cuts
+function markPieces(r, ri, pts) {
+  const D = markData(ri), pieces = [];
+  let s = 0; pts.forEach((p, i) => { if (i) s += Math.hypot(p.x - pts[i - 1].x, p.z - pts[i - 1].z); p.s = s; });
+  const sc = s > 0 ? D.Ltot / s : 1; for (const p of pts) p.s *= sc;   // (same length as the node polyline, to float precision)
+  for (const g of D.segs) {
+    const { Zi, Zj, code } = g, lane = r.t === 6, sa = lane && Zi ? Zi.e : g.sa, sb = lane && Zj ? Zj.s : g.sb;   // a back lane isn't drawn where it lies on a street
+    const P = slicePts(pts, sa, sb); if (P.length < 2) continue;
+    pieces.push({ P, v0: sa * 0.08, mk: p => [Zi ? p.s - Zi.e : 999, Zj ? Zj.s - p.s : 999, code, r.w] });
+  }
+  return { pieces, cuts: D.zones.map(Z => [Z.s - Z.walk, Z.e + Z.walk]) };   // sidewalks stop at every junction (also where the street runs on through it)
+}
+const lerpPt = (a, b, s) => { const t = (s - a.s) / (b.s - a.s || 1); return { x: a.x + (b.x - a.x) * t, z: a.z + (b.z - a.z) * t, y: a.y + (b.y - a.y) * t, d: a.d !== undefined ? a.d + ((b.d ?? a.d) - a.d) * t : undefined, s }; };
+function slicePts(pts, a, b) {   // the part of pts (with .s) from s = a to s = b, with interpolated ends
+  const out = [];
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i], q = pts[i - 1];
+    if (q && q.s < a && p.s > a) out.push(lerpPt(q, p, a));
+    if (p.s >= a - 1e-6 && p.s <= b + 1e-6) out.push({ ...p });
+    if (q && q.s < b && p.s > b) { out.push(lerpPt(q, p, b)); break; }
+  }
+  return out;
+}
+// the parts of pts (with .s) outside the cut intervals, with exact end points
+function splitRuns(pts, cuts) {
+  if (!cuts.length) return [pts];
+  const inCut = s => cuts.some(([a, b]) => s > a && s < b), at = (a, b, s) => { const t = (s - a.s) / (b.s - a.s || 1); return { x: a.x + (b.x - a.x) * t, z: a.z + (b.z - a.z) * t, y: a.y + (b.y - a.y) * t, d: a.d !== undefined ? a.d + ((b.d ?? a.d) - a.d) * t : undefined, s }; };
+  const runs = []; let run = [];
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i];
+    if (i > 0) {   // add the exact boundary points crossed between i-1 and i
+      const q = pts[i - 1], bs = [];
+      for (const [a, b] of cuts) for (const c of [a, b]) if (c > q.s && c < p.s) bs.push(c);
+      bs.sort((u, v) => u - v);
+      for (const c of bs) { const m = at(q, p, c); if (!inCut(c - 1e-4)) { run.push(m); if (run.length > 1) runs.push(run); run = []; } if (!inCut(c + 1e-4)) run = [m]; }
+    }
+    if (!inCut(p.s)) run.push(p);
+  }
+  if (run.length > 1) runs.push(run);
+  return runs;
 }
 // Footpaths / cycle paths / the seawall are built level and smooth like real ones: instead of draping every vertex over
 // the lumpy 10 m ground (and tilting with it sideways), each path gets one height profile along its length (every 2 m):
@@ -495,8 +719,9 @@ function roadGeometry(r, ri) {   // the drawn part of a road (made per tile, onl
     for (const p of pts) { if (inStreet(p.x, p.z, hw)) flush(); else run.push(p); }
     flush(); return;
   }
-  ribbon(pts, -hw, hw, (t <= 4 && r.o) ? (r.w >= 8 ? 'oneway' : 'local') : mat, t <= 6 ? 0.08 : 0.25);
-  if (hasWalk(r)) { const sp = trimAtJunctions(r, pts.map(p => ({ x: p.x, z: p.z, y: p.y + CURB, d: p.d !== undefined ? p.d + CURB : undefined }))); if (sp.length > 1) { ribbon(sp, hw, hw + 2.6, 'walk', 0.2); ribbon(sp, -hw - 2.6, -hw, 'walk', 0.2); for (const s2 of [-1, 1]) curbFace(sp, s2 * hw); } }
+  const smat = (t <= 4 && r.o) ? (r.w >= 8 ? 'oneway' : 'local') : mat, MP = markPieces(r, ri, pts);
+  for (const pc of MP.pieces) ribbon(pc.P, -hw, hw, smat, 0.08, false, pc.v0, pc.mk);   // one piece per junction-to-junction stretch (the paint attribute is exact in each)
+  if (hasWalk(r)) for (const sp of splitRuns(pts.map(p => ({ x: p.x, z: p.z, y: p.y + CURB, s: p.s, d: p.d !== undefined ? p.d + CURB : undefined })), MP.cuts)) { if (sp.length < 2) continue; ribbon(sp, hw, hw + 2.6, 'walk', 0.2); ribbon(sp, -hw - 2.6, -hw, 'walk', 0.2); for (const s2 of [-1, 1]) curbFace(sp, s2 * hw); }
   if ((r.fx || r.ramp || r.b && r.rg) && t <= 6) { if (!r.b) for (const s of [-1, 1]) sideWall(pts, s * hw, -14, 'bank'); if (t <= 3 && !r.ramp) for (const s of [-1, 1]) sideWall(pts, s * (hw + 0.3), 0.8, 'rail'); }
   if (r.b) { const under = pts.map(p => ({ ...p, y: p.y - 1.4 })); for (const s of [-1, 1]) { sideWall(pts, s * hw, -1.5, 'deck'); sideWall(pts, s * (hw - 0.2), 1.1, 'rail'); } ribbon(under, -hw, hw, 'deck', 0.1); }
 }
