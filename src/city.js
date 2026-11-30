@@ -238,6 +238,7 @@ function roadPoints(r, lift, raw = false) {
     s0 += len;
   }
   if (r.b && !r.rg && !raw) bridgeClearance(r, out);
+  if (r.plat && !raw) for (const p of out) for (const P of r.plat) if (p.y < P.y && inPoly(p.x, p.z, P.p)) p.y = P.y;   // walkway inside a raised station: platform level
   if (r.b && r.t >= 7 && !raw) snapAlong(r, out);
   return out;
 }
@@ -475,14 +476,14 @@ function buildRoads() {
     if (r.b && r.rg && t <= 6) {
       for (let i = 0; i < r.p.length - 1; i++) {
         const a = r.p[i], b = r.p[i + 1];
-        bridgeGrid.addBox(Math.min(NX(a), NX(b)) - hw, Math.min(NZ(a), NZ(b)) - hw, Math.max(NX(a), NX(b)) + hw, Math.max(NZ(a), NZ(b)) + hw, { ax: NX(a), az: NZ(a), ay: nodeY[a] + lift, bx: NX(b), bz: NZ(b), by: nodeY[b] + lift, hw });
+        bridgeGrid.addBox(Math.min(NX(a), NX(b)) - hw, Math.min(NZ(a), NZ(b)) - hw, Math.max(NX(a), NX(b)) + hw, Math.max(NZ(a), NZ(b)) + hw, { ax: NX(a), az: NZ(a), ay: nodeY[a] + lift, bx: NX(b), bz: NZ(b), by: nodeY[b] + lift, hw, br: 1 });
       }
     }
     if (r.b) {
       // the drivable surface follows the drawn deck exactly (including the clearance arch)
       if (!r.rg || t > 6) for (let i = 1; i < pts.length; i++) {   // (region bridge FOOTpaths had no walkable deck at all)
         const a = pts[i - 1], b = pts[i];
-        bridgeGrid.addBox(Math.min(a.x, b.x) - hw, Math.min(a.z, b.z) - hw, Math.max(a.x, b.x) + hw, Math.max(a.z, b.z) + hw, { ax: a.x, az: a.z, ay: a.y, bx: b.x, bz: b.z, by: b.y, hw });
+        bridgeGrid.addBox(Math.min(a.x, b.x) - hw, Math.min(a.z, b.z) - hw, Math.max(a.x, b.x) + hw, Math.max(a.z, b.z) + hw, { ax: a.x, az: a.z, ay: a.y, bx: b.x, bz: b.z, by: b.y, hw, br: t <= 6 ? 1 : 0 });   // br: a real road bridge deck (buildings under it stop below it)
       }
       let acc = 0;
       for (let i = 1; i < pts.length; i++) {
@@ -820,37 +821,116 @@ function addRoof(ch, R, top, wallCol, cx, cz) {
     face([g0a, g0b, g0r], wallCol, 3); face([g1a, g1b, g1r], wallCol, 3);
   }
 }
+// ---- buildings vs bridges and the SkyTrain guideway ----
+// OSM often maps a low building UNDER a bridge (the False Creek Energy Centre under the Cambie Bridge) with a height that
+// pokes up through the deck, or a tower outline a ramp clips by a few metres. Low ones stop just under the deck; for a
+// tower the strip the deck runs through is cut off the footprint (Sutherland–Hodgman half-plane clip).
+const _bd = [];
+function clipHalf(p, nx, nz, c) {   // keep the part of polygon p where nx·x + nz·z >= c
+  const n = p.length / 2, out = [];
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n, ax = p[i * 2], az = p[i * 2 + 1], bx = p[j * 2], bz = p[j * 2 + 1], da = nx * ax + nz * az - c, db = nx * bx + nz * bz - c;
+    if (da >= 0) out.push(ax, az);
+    if ((da >= 0) !== (db >= 0)) { const t = da / (da - db); out.push(ax + (bx - ax) * t, az + (bz - az) * t); }
+  }
+  return out;
+}
+const polyArea = p => { let a = 0; const n = p.length / 2; for (let i = 0, j = n - 1; i < n; j = i++) a += (p[j * 2] - p[i * 2]) * (p[j * 2 + 1] + p[i * 2 + 1]); return Math.abs(a / 2); };
+function deckOverBuilding(p, cnt, gavg, top) {   // → { top, p } (p = a clipped outline, or the same one)
+  let x0 = 1e9, z0 = 1e9, x1 = -1e9, z1 = -1e9;
+  for (let i = 0; i < cnt; i++) { x0 = Math.min(x0, p[i * 2]); x1 = Math.max(x1, p[i * 2]); z0 = Math.min(z0, p[i * 2 + 1]); z1 = Math.max(z1, p[i * 2 + 1]); }
+  const hits = [];
+  for (const d of bridgeGrid.near((x0 + x1) / 2, (z0 + z1) / 2, Math.max(x1 - x0, z1 - z0) / 2 + 1, _bd)) {
+    if (!d.br) continue;
+    const L = Math.hypot(d.bx - d.ax, d.bz - d.az); if (L < 0.5) continue;
+    const ux = (d.bx - d.ax) / L, uz = (d.bz - d.az) / L, n = Math.max(2, Math.ceil(L / 2));
+    let under = 1e9;
+    for (let i = 0; i <= n; i++) for (const o of [-0.9, 0, 0.9]) {
+      const t = i / n, x = d.ax + (d.bx - d.ax) * t - uz * o * d.hw, z = d.az + (d.bz - d.az) * t + ux * o * d.hw;
+      if (x < x0 || x > x1 || z < z0 || z > z1 || !inPoly(x, z, p)) continue;
+      const u = d.ay + (d.by - d.ay) * t - 1.6;   // underside of the deck slab
+      if (u - gavg >= 3 && u < top + 0.5) under = Math.min(under, u);   // (a ramp down into a parkade is part of that building)
+    }
+    if (under < 1e9) hits.push({ d, ux, uz, under });
+  }
+  if (!hits.length) return null;
+  const cap = Math.min(...hits.map(h => h.under)) - 0.1;
+  if (cap - gavg >= 0.5 * (top - gavg)) return { top: cap, p };   // mostly under the bridge: it simply stops below the deck
+  let q = Array.from(p);   // a tower the deck only clips: cut the strip the deck needs off its outline
+  let cx = 0, cz = 0; for (let i = 0; i < cnt; i++) { cx += p[i * 2]; cz += p[i * 2 + 1]; } cx /= cnt; cz /= cnt;
+  for (const { d, ux, uz } of hits) {
+    const nx = -uz, nz = ux, s = Math.sign(nx * (cx - d.ax) + nz * (cz - d.az)) || 1;
+    q = clipHalf(q, s * nx, s * nz, s * (nx * d.ax + nz * d.az) + d.hw + 0.4);
+    if (q.length < 6) return { top: cap, p };
+  }
+  return polyArea(q) > 0.65 * polyArea(p) ? { top, p: Float32Array.from(q) } : { top: cap, p };
+}
+// raised SkyTrain guideway points (for stations the track runs through)
+const elevRail = new Grid(20);
+function railInside(p, x0, z0, x1, z1) {
+  const o = []; for (const q of elevRail.near((x0 + x1) / 2, (z0 + z1) / 2, Math.max(x1 - x0, z1 - z0) / 2 + 1, [])) if (q.x > x0 && q.x < x1 && q.z > z0 && q.z < z1 && inPoly(q.x, q.z, p)) o.push(q);
+  return o;
+}
+function roadsInside(p, cnt, cx, cz, x0, z0, x1, z1, max = 3) {   // drivable ground-street samples (every 3 m) inside a footprint
+  let inside = 0, ymax = -1e9;
+  for (const e of roadGrid.near(cx, cz, Math.max(x1 - x0, z1 - z0) / 2 + 5, _r)) {
+    const rd = M.roads[e.r]; if (!isDriveType(rd.t) || rd.b) continue;
+    const steps = Math.max(2, Math.ceil(e.len / 3));
+    for (let s2 = 0; s2 <= steps && inside < max; s2++) { const x = NX(e.a) + (NX(e.b) - NX(e.a)) * s2 / steps, z = NZ(e.a) + (NZ(e.b) - NZ(e.a)) * s2 / steps; if (x > x0 && x < x1 && z > z0 && z < z1 && inPoly(x, z, p)) { inside++; ymax = Math.max(ymax, nodeY[e.a] + (nodeY[e.b] - nodeY[e.a]) * s2 / steps); } }
+    if (inside >= max) break;
+  }
+  return { inside, ymax };
+}
+export const elevStations = [];   // raised SkyTrain stations over a street (drawn by buildElevStations: glass box on the guideway)
 const BT = 600;   // building tile size (m)
 function buildBuildings(progress) {
+  for (const r of M.rails) {
+    if (r.t !== 1 || r.tu) continue;
+    for (let i = 0; i < r.p.length; i += 2) { const x = r.p[i], z = r.p[i + 1], y = railY(x, z, null); if (y !== null && y - heightAt(x, z) > 4) elevRail.addBox(x, z, x, z, { x, z, y }); }
+  }
   const chunks = new Map();
   const col = new THREE.Color(), tmp = new THREE.Vector2();
   let n = 0;
   for (const b of M.blds) {
     if (++n % 4000 === 0) progress(`Raising buildings… ${n.toLocaleString()} / ${M.blds.length.toLocaleString()}`, 0.35 + 0.35 * n / M.blds.length);
-    const p = b.p, cnt = p.length / 2; if (cnt < 3) continue;
+    let p = b.p, cnt = p.length / 2; if (cnt < 3) continue;
     if (b.n >= 0 && /Science World|World of Science|Bloedel Floral Conservatory/i.test(M.names[b.n])) continue;   // replaced by the custom dome
     let cx = 0, cz = 0, gmin = 1e9, gsum = 0;
     for (let i = 0; i < cnt; i++) { cx += p[i * 2]; cz += p[i * 2 + 1]; const g = heightAt(p[i * 2], p[i * 2 + 1]); gmin = Math.min(gmin, g); gsum += g; }
     cx /= cnt; cz /= cnt;
     if (maskAt(cx, cz) === 0) continue;
-    const gavg = gsum / cnt; let base = gmin - 1.5, top = Math.max(gavg, 1) + b.h, raised = 0;
-    // raised structures (stations/walkways over a street): float them so you can drive underneath
-    if (b.mh > 2) raised = b.mh;
+    const gavg = gsum / cnt; let base = gmin - 1.5, top = Math.max(gavg, 1) + b.h, raised = 0, station = null, capped = false;
+    let x0b = 1e9, z0b = 1e9, x1b = -1e9, z1b = -1e9;
+    for (let i = 0; i < cnt; i++) { x0b = Math.min(x0b, p[i * 2]); x1b = Math.max(x1b, p[i * 2]); z0b = Math.min(z0b, p[i * 2 + 1]); z1b = Math.max(z1b, p[i * 2 + 1]); }
+    // an elevated SkyTrain station a street runs under (Main Street–Science World over Main St, Joyce–Collingwood, Royal Oak,
+    // Lougheed…): it sits UP on the guideway, platform level just under the track, so the street stays open underneath
+    if (b.t === 4 && (b.ly >= 1 || b.mh > 2 || b.h < 25)) {
+      const rp = railInside(p, x0b, z0b, x1b, z1b);
+      if (rp.length >= 2) {
+        const rd = roadsInside(p, cnt, cx, cz, x0b, z0b, x1b, z1b);
+        if (rd.inside >= 2) {
+          let ymin = 1e9, ymax = -1e9; for (const q of rp) { ymin = Math.min(ymin, q.y); ymax = Math.max(ymax, q.y); }
+          const ys = rp.map(q => q.y).sort((a, c) => a - c), ymid = ys[ys.length >> 1];   // a sloping track (Lougheed): use its typical height
+          ymin = Math.max(ymin, ymid - 0.5);
+          base = Math.min(Math.max(ymin - 1.35, rd.ymax + 4.4), ymin - 0.5); top = ymax + 5.6;   // (the slab never swallows the track) raised = base - gavg;
+          station = { rp, ymin, ymax };
+        }
+      }
+    }
+    // raised structures (walkways over a street): float them so you can drive underneath
+    if (station) { /* done above */ }
+    else if (b.mh > 2) raised = b.mh;
     else if (b.h >= 6) {
       // does a street run through this building? (count road sample points inside the footprint)
-      let x0b = 1e9, z0b = 1e9, x1b = -1e9, z1b = -1e9;
-      for (let i = 0; i < cnt; i++) { x0b = Math.min(x0b, p[i * 2]); x1b = Math.max(x1b, p[i * 2]); z0b = Math.min(z0b, p[i * 2 + 1]); z1b = Math.max(z1b, p[i * 2 + 1]); }
-      let inside = 0;
-      for (const e of roadGrid.near(cx, cz, Math.max(x1b - x0b, z1b - z0b) / 2 + 5, _r)) {
-        const rd = M.roads[e.r]; if (!isDriveType(rd.t) || rd.b) continue;
-        const steps = Math.max(2, Math.ceil(e.len / 3));
-        for (let s2 = 0; s2 <= steps && inside < 3; s2++) { const x = NX(e.a) + (NX(e.b) - NX(e.a)) * s2 / steps, z = NZ(e.a) + (NZ(e.b) - NZ(e.a)) * s2 / steps; if (x > x0b && x < x1b && z > z0b && z < z1b && inPoly(x, z, p)) inside++; }
-        if (inside >= 3) break;
-      }
+      const { inside } = roadsInside(p, cnt, cx, cz, x0b, z0b, x1b, z1b);
       // big buildings (airport terminals, malls…) are never lifted: the road runs past/under a separate deck, not through them
-      if (inside >= 2 && (x1b - x0b) * (z1b - z0b) < 6000) raised = b.ly >= 1 && b.h < 25 ? 6.2 * Math.min(2, b.ly) : 5;   // station/walkway over the street, or an archway
+      // (measured on the real outline: a long thin station's bounding box can pass 6000 m² while the building itself is small)
+      const big = b.ly >= 1 ? polyArea(p) >= 6000 : (x1b - x0b) * (z1b - z0b) >= 6000;
+      if (inside >= 2 && !big) raised = b.ly >= 1 && b.h < 25 ? 6.2 * Math.min(2, b.ly) : 5;   // station/walkway over the street, or an archway
     }
-    if (raised) { base = gavg + raised; top = Math.max(top, base + Math.max(3.5, b.h - raised)); }
+    if (raised && !station) { base = gavg + raised; top = Math.max(top, base + Math.max(3.5, b.h - raised)); }
+    // a bridge deck over / through the footprint: stop under it, or cut the clipped strip off a tower
+    if (!raised) { const f = deckOverBuilding(p, cnt, gavg, top); if (f) { if (f.top < top) { top = Math.max(gavg + 2.2, f.top); capped = true; } p = f.p; cnt = p.length / 2; } }
     const hsh = hash2(Math.round(cx), Math.round(cz));
     // style (real material from the map first, then building type + neighbourhood)
     let area = 0; for (let i = 0, j = cnt - 1; i < cnt; j = i++) area += (p[j * 2] - p[i * 2]) * (p[j * 2 + 1] + p[i * 2 + 1]); area = Math.abs(area / 2);
@@ -879,7 +959,7 @@ function buildBuildings(progress) {
     const r = Math.round(col.r * 255), gC = Math.round(col.g * 255), bl = Math.round(col.b * 255);
     // pitched roof (gabled or hipped) for houses, small walk-ups and mountain chalets on box-like footprints
     let roof = null;
-    if (((houseLike || gi || (cz < -30000 && b.h <= 14)) && cnt <= 16 && b.rs !== 3 && b.rs !== 6) || (LK && (LK.steep || (LK.rc && [1, 2, 4].includes(b.rs))) && cnt <= 40)) {   // + the real pitched/copper roofs of landmark buildings
+    if (!capped && !station && ((houseLike || gi || (cz < -30000 && b.h <= 14)) && cnt <= 16 && b.rs !== 3 && b.rs !== 6) || (LK && (LK.steep || (LK.rc && [1, 2, 4].includes(b.rs))) && cnt <= 40)) {   // + the real pitched/copper roofs of landmark buildings
       let bestL = 0, ux = 1, uz = 0;
       for (let i = 0; i < cnt; i++) { const a = pts[i], c = pts[(i + 1) % cnt], L = Math.hypot(c.x - a.x, c.y - a.y); if (L > bestL) { bestL = L; ux = (c.x - a.x) / L; uz = (c.y - a.y) / L; } }
       const range = (ax, az) => { let lo = 1e9, hi = -1e9; for (const q of pts) { const d = q.x * ax + q.y * az; lo = Math.min(lo, d); hi = Math.max(hi, d); } return [lo, hi]; };
@@ -900,15 +980,133 @@ function buildBuildings(progress) {
     // roofs never fight (that flicker read as flashing buildings). Collisions keep the real outline.
     const grow = 0.03 + hash2(cx * 1.37, cz * 0.71) * 0.1, gp = new Float32Array(cnt * 2);
     for (let i = 0; i < cnt; i++) { const dx = p[i * 2] - cx, dz = p[i * 2 + 1] - cz, L = Math.hypot(dx, dz) || 1; gp[i * 2] = p[i * 2] + dx / L * grow; gp[i * 2 + 1] = p[i * 2 + 1] + dz / L * grow; }
-    items.push({ p: gp, cnt, r, gC, bl, roof, top: top + hash2(cz * 0.9, cx * 1.3) * 0.08, base, raised, style, h: b.h, area, cx, cz });
+    if (!station) items.push({ p: gp, cnt, r, gC, bl, roof, top: top + hash2(cz * 0.9, cx * 1.3) * 0.08, base, raised, style, h: b.h, area, cx, cz });
     // collision record
     let x0 = 1e9, z0 = 1e9, x1 = -1e9, z1 = -1e9;
     for (let i = 0; i < cnt; i++) { x0 = Math.min(x0, p[i * 2]); x1 = Math.max(x1, p[i * 2]); z0 = Math.min(z0, p[i * 2 + 1]); z1 = Math.max(z1, p[i * 2 + 1]); }
     const rec = { p: Float32Array.from(p), top, base, raised, x: cx, z: cz, name: b.n >= 0 && b.n !== undefined ? M.names[b.n] : '', h: b.h, x0, z0, x1, z1, house: houseLike && !raised && cz > -30000 && b.t !== 7, bt: b.t, area };
+    if (station) { rec.station = true; elevStations.push({ rec, gavg, ...station }); }
     buildings.push(rec); bldGrid.addBox(x0, z0, x1, z1, rec);
   }
+  buildElevStations();
   for (const [key, items] of chunks) { const [i, j] = key.split(',').map(Number); bldTiles.push({ cx: (i + 0.5) * BT, cz: (j + 0.5) * BT, items, mesh: null, tall: items.some(it => it.h >= 35) }); }
 }
+// Elevated SkyTrain stations over a street: concrete platform deck just under the track, side platforms, glass walls (you see
+// the trains pull in), a metal roof with an overhang, round columns where they don't stand in a driving lane, and stairs +
+// an escalator down to the sidewalk at whichever end has room. Surprise: a "next train" LED board at the foot of the stairs.
+function buildElevStations() {
+  if (!elevStations.length) return;
+  const C = { pos: [], nor: [] }, Gl = { pos: [], nor: [] }, R = { pos: [], nor: [] }, D = { pos: [], nor: [] };   // concrete, glass, roof metal, dark (escalator)
+  const tri = (A, a, b, c) => { const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2]; let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx; const L = Math.hypot(nx, ny, nz) || 1; nx /= L; ny /= L; nz /= L; for (const q of [a, b, c]) { A.pos.push(q[0], q[1], q[2]); A.nor.push(nx, ny, nz); } };
+  const quad = (A, a, b, c, d) => { tri(A, a, b, c); tri(A, a, c, d); };
+  const walls = (A, p, y0, y1) => { const n = p.length / 2; for (let i = 0; i < n; i++) { const j = (i + 1) % n; const a = [p[i * 2], y0, p[i * 2 + 1]], b = [p[j * 2], y0, p[j * 2 + 1]]; quad(A, a, b, [b[0], y1, b[2]], [a[0], y1, a[2]]); quad(A, a, [a[0], y1, a[2]], [b[0], y1, b[2]], b); } };   // both faces
+  const cap = (A, p, y, up) => { const pts = []; for (let i = 0; i < p.length; i += 2) pts.push(new THREE.Vector2(p[i], p[i + 1])); for (const [a, b, c] of THREE.ShapeUtils.triangulateShape(pts, [])) { const A3 = [pts[a].x, y, pts[a].y], B3 = [pts[b].x, y, pts[b].y], C3 = [pts[c].x, y, pts[c].y]; const ny = (B3[2] - A3[2]) * (C3[0] - A3[0]) - (B3[0] - A3[0]) * (C3[2] - A3[2]); if ((ny > 0) === up) tri(A, A3, B3, C3); else tri(A, A3, C3, B3); } };
+  const box = (A, cx, cy, cz, ux, uz, hl, hw, hh) => {   // oriented box: half-length hl along (ux, uz), half-width hw across, half-height hh
+    const vx = -uz, vz = ux, P = (a, b, c) => [cx + ux * a * hl + vx * b * hw, cy + c * hh, cz + uz * a * hl + vz * b * hw];
+    for (const f of [[[-1, -1, 1], [1, -1, 1], [1, 1, 1], [-1, 1, 1]], [[-1, -1, -1], [1, -1, -1], [1, 1, -1], [-1, 1, -1]], [[-1, -1, -1], [1, -1, -1], [1, -1, 1], [-1, -1, 1]], [[-1, 1, -1], [1, 1, -1], [1, 1, 1], [-1, 1, 1]], [[1, -1, -1], [1, 1, -1], [1, 1, 1], [1, -1, 1]], [[-1, -1, -1], [-1, 1, -1], [-1, 1, 1], [-1, -1, 1]]]) {
+      const q = f.map(v => P(...v)), mx = (q[0][0] + q[2][0]) / 2 - cx, my = (q[0][1] + q[2][1]) / 2 - cy, mz = (q[0][2] + q[2][2]) / 2 - cz;
+      const ax = q[1][0] - q[0][0], ay = q[1][1] - q[0][1], az = q[1][2] - q[0][2], bx = q[2][0] - q[0][0], by = q[2][1] - q[0][1], bz = q[2][2] - q[0][2];
+      if ((ay * bz - az * by) * mx + (az * bx - ax * bz) * my + (ax * by - ay * bx) * mz < 0) quad(A, q[0], q[3], q[2], q[1]); else quad(A, q[0], q[1], q[2], q[3]);   // faces point outward
+    }
+  };
+  const cols = [], colliders = [], boards = [];
+  for (const s of elevStations) {
+    const b = s.rec, p = b.p, n = p.length / 2;
+    // track axis = the two guideway points farthest apart
+    let A0 = s.rp[0], B0 = s.rp[1], best = -1;
+    for (const a of s.rp) for (const c of s.rp) { const d = Math.hypot(a.x - c.x, a.z - c.z); if (d > best) { best = d; A0 = a; B0 = c; } }
+    const ux = (B0.x - A0.x) / (best || 1), uz = (B0.z - A0.z) / (best || 1), vx = -uz, vz = ux;
+    let mx = 0, mz = 0; for (const q of s.rp) { mx += q.x; mz += q.z; } mx /= s.rp.length; mz /= s.rp.length;
+    let u0 = 1e9, u1 = -1e9, v0 = 1e9, v1 = -1e9, lo = 1e9, hi = -1e9;
+    for (let i = 0; i < n; i++) { const dx = p[i * 2] - mx, dz = p[i * 2 + 1] - mz, u = dx * ux + dz * uz, v = dx * vx + dz * vz; u0 = Math.min(u0, u); u1 = Math.max(u1, u); v0 = Math.min(v0, v); v1 = Math.max(v1, v); }
+    for (const q of s.rp) { const v = (q.x - mx) * vx + (q.z - mz) * vz; lo = Math.min(lo, v); hi = Math.max(hi, v); }
+    const W = (u, v) => [mx + ux * u + vx * v, mz + uz * u + vz * v];
+    const slabTop = s.ymin - 0.15, plat = s.ymin + 0.95, roofY = b.top;
+    // footbridge pieces the map draws inside the station (its platform walkways, e.g. Joyce–Collingwood's over Joyce St) go to
+    // platform level: at their old height they were a 1 m wall across the street underneath
+    { const R = Math.max(b.x1 - b.x0, b.z1 - b.z0) / 2 + 5;
+      for (const d of bridgeGrid.near(b.x, b.z, R, [])) if (d.br === 0 && Math.max(d.ay, d.by) < b.base && inPoly((d.ax + d.bx) / 2, (d.az + d.bz) / 2, p)) d.ay = d.by = plat;
+      const done = new Set();
+      for (const e of roadGrid.near(b.x, b.z, R, [])) { const r = M.roads[e.r]; if (!r.b || r.t < 7 || done.has(r)) continue; if (inPoly(NX(e.a), NZ(e.a), p) || inPoly(NX(e.b), NZ(e.b), p) || inPoly((NX(e.a) + NX(e.b)) / 2, (NZ(e.a) + NZ(e.b)) / 2, p)) { done.add(r); (r.plat ||= []).push({ p, y: plat }); } } }
+    // deck: underside + top + a concrete upstand round the edge up to platform height
+    cap(C, p, b.base, false); cap(C, p, slabTop, true); walls(C, p, b.base, plat + 0.1);
+    // side platforms beside the tracks (each track ribbon is ±3 m)
+    for (const [a, c] of [[Math.max(v0 + 0.3, lo - 3 - 3.6), lo - 3.15], [hi + 3.15, Math.min(v1 - 0.3, hi + 3 + 3.6)]]) {
+      if (c - a < 1.4) continue; const [x, z] = W((u0 + u1) / 2, (a + c) / 2);
+      box(C, x, (slabTop + plat) / 2, z, ux, uz, (u1 - u0) / 2 - 1.5, (c - a) / 2, (plat - slabTop) / 2);
+    }
+    // glass curtain walls + mullions every ~4 m, roof with an overhang
+    walls(Gl, p, plat + 0.1, roofY - 0.7);
+    for (let i = 0; i < n; i++) { const j = (i + 1) % n, ax = p[i * 2], az = p[i * 2 + 1], L = Math.hypot(p[j * 2] - ax, p[j * 2 + 1] - az); if (L < 0.5) continue; const ex = (p[j * 2] - ax) / L, ez = (p[j * 2 + 1] - az) / L; for (let d = 0; d < L; d += 4) box(R, ax + ex * d, (plat + roofY - 0.7) / 2, az + ez * d, ex, ez, 0.09, 0.09, (roofY - 0.7 - plat) / 2); }
+    const grown = []; { let cx = 0, cz = 0; for (let i = 0; i < n; i++) { cx += p[i * 2]; cz += p[i * 2 + 1]; } cx /= n; cz /= n; for (let i = 0; i < n; i++) { const dx = p[i * 2] - cx, dz = p[i * 2 + 1] - cz, L = Math.hypot(dx, dz) || 1; grown.push(p[i * 2] + dx / L * 0.9, p[i * 2 + 1] + dz / L * 0.9); } }
+    cap(R, grown, roofY - 0.7, false); cap(R, grown, roofY, true); walls(R, grown, roofY - 0.7, roofY);
+    // columns: under the guideway centre and along both edges, never in a driving lane
+    for (let u = u0 + 3; u <= u1 - 3; u += 12) for (const v of [(lo + hi) / 2, v0 + 1.3, v1 - 1.3]) {
+      const [x, z] = W(u, v); if (!inPoly(x, z, p) || inRoadway(x, z, 0.7)) continue;
+      const g = groundY(x, z); cols.push(x, g - 0.5, z, b.base - g + 0.5); colliders.push({ x, z, r: 0.75, top: b.base });
+    }
+    // stairs + escalator down to the sidewalk: try both ends (outward) and both long sides (running along the station)
+    const rise = plat - s.gavg, Ls = Math.max(6, rise / 0.58), cands = [];
+    for (const e of [-1, 1]) for (const v of [(v0 + v1) / 2, v0 + 2.2, v1 - 2.2]) cands.push({ u: e < 0 ? u0 : u1, v, du: e });
+    for (const e of [-1, 1]) for (const k of [-1, 1]) cands.push({ u: k < 0 ? u0 + 2 : u1 - 2, v: e < 0 ? v0 - 2.2 : v1 + 2.2, du: -k, side: true });
+    let pick = null;
+    for (const c of cands) {
+      let bad = 0;
+      for (let d = 0; d <= Ls + 2 && !bad; d += 1) for (const o of [-2, 0, 2]) {
+        const [x, z] = W(c.u + c.du * (c.side ? d : d + 0.5), c.v + o);
+        if (inRoadway(x, z, 0.3)) bad++; else { const ob = buildingAt(x, z); if (ob && ob !== b && ob.top > groundY(x, z) + 1) bad++; }
+      }
+      if (!bad) { pick = c; break; }
+    }
+    s.stairs = pick;
+    if (pick) {
+      const sgn = pick.du, start = pick.side ? 0 : 0.5, steps = Math.ceil(rise / 0.3), run = Ls / steps;
+      for (let k = 0; k < steps; k++) {   // concrete treads, each a solid block down to the ground
+        const y1 = plat - k * (rise / steps), [x, z] = W(pick.u + sgn * (start + (k + 0.5) * run), pick.v - 0.7), g = groundY(x, z);
+        box(C, x, (y1 + g) / 2, z, ux, uz, run / 2 + 0.01, 1.1, Math.max(0.05, (y1 - g) / 2));
+      }
+      { const [xa, za] = W(pick.u + sgn * start, pick.v + 1.2), [xb, zb] = W(pick.u + sgn * (start + Ls), pick.v + 1.2), N = 8;   // escalator: sloped dark truss + steel balustrades
+        for (let k = 0; k < N; k++) { const t = (k + 0.5) / N, x = xa + (xb - xa) * t, z = za + (zb - za) * t, y = plat - rise * t; box(D, x, y - 0.3, z, ux, uz, Ls / N / 2 + 0.05, 0.6, 0.35); for (const o of [-0.62, 0.62]) box(R, x + vx * o, y + 0.55, z + vz * o, ux, uz, Ls / N / 2 + 0.05, 0.05, 0.5); } }
+      for (let d = 1; d < Ls; d += 2) { const [x, z] = W(pick.u + sgn * (start + d), pick.v); colliders.push({ x, z, r: 1.9, top: plat - rise * d / Ls + 0.3 }); }
+      const [fx, fz] = W(pick.u + sgn * (start + Ls + 1.6), pick.v + 2.6); boards.push({ x: fx, z: fz, y: groundY(fx, fz), ux, uz, sgn });
+    }
+    // station name sign on both long sides (SkyTrain blue)
+    const poi = pois.filter(q => q.k === 'station' && Math.hypot(q.x - b.x, q.z - b.z) < 180).sort((a, c) => Math.hypot(a.x - b.x, a.z - b.z) - Math.hypot(c.x - b.x, c.z - b.z))[0];
+    s.name = poi?.name || b.name || 'SkyTrain';
+    const tex = canvasTex(1024, 128, (g, w, h) => { g.fillStyle = '#0d4ea6'; g.fillRect(0, 0, w, h); g.fillStyle = '#fff'; g.font = 'bold 64px Segoe UI, sans-serif'; g.textBaseline = 'middle'; g.fillText('⇄  ' + s.name, 28, h / 2, w - 56); }, false);
+    const sm = new THREE.MeshStandardMaterial({ map: tex, emissive: '#ffffff', emissiveMap: tex, emissiveIntensity: 0.35, roughness: 0.5 });
+    for (const e of [-1, 1]) {
+      const [x, z] = W((u0 + u1) / 2, e < 0 ? v0 - 0.95 : v1 + 0.95), L = Math.min(22, (u1 - u0) * 0.4);
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(L, L / 8), sm); m.position.set(x, roofY - 0.7 - L / 16 - 0.1, z); m.rotation.y = Math.atan2(vx * e, vz * e); scene.add(m);
+    }
+  }
+  const mk = (A, mat, shadow = true) => { if (!A.pos.length) return; const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(A.pos, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(A.nor, 3)); g.computeBoundingSphere(); const m = new THREE.Mesh(g, mat); m.castShadow = shadow; m.receiveShadow = true; scene.add(m); return m; };
+  mk(C, std('#b9b5ac', { roughness: 0.9 }));
+  mk(R, std('#d9dcdf', { roughness: 0.35, metalness: 0.6 }));
+  mk(D, std('#2a2c30', { roughness: 0.6 }));
+  mk(Gl, new THREE.MeshStandardMaterial({ color: '#7fa9b4', roughness: 0.08, metalness: 0.3, transparent: true, opacity: 0.32, depthWrite: false, side: THREE.DoubleSide }), false);
+  if (cols.length) {
+    const nC = cols.length / 4, im = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.7, 0.8, 1, 14).translate(0, 0.5, 0), std('#bdb8ae', { roughness: 0.85 }), nC), o = new THREE.Object3D();
+    for (let i = 0; i < nC; i++) { o.position.set(cols[i * 4], cols[i * 4 + 1], cols[i * 4 + 2]); o.scale.set(1, cols[i * 4 + 3], 1); o.updateMatrix(); im.setMatrixAt(i, o.matrix); }
+    im.castShadow = true; im.receiveShadow = true; im.computeBoundingSphere(); scene.add(im);
+  }
+  setColliders('stations', colliders);
+  // surprise: "next train" LED boards that really count down (a train every 3 game-minutes)
+  for (const q of boards) {
+    const c = document.createElement('canvas'); c.width = 256; c.height = 64; const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+    const scr = new THREE.Mesh(new THREE.PlaneGeometry(1.6, 0.4), new THREE.MeshBasicMaterial({ map: t })), grp = new THREE.Group();
+    const post = new THREE.Mesh(new THREE.BoxGeometry(0.12, 2.3, 0.12), std('#3a3d42')); post.position.y = 1.15;
+    scr.position.set(0, 2.3, 0.07); grp.add(post, scr, new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.5, 0.12).translate(0, 2.3, 0), std('#1d1f22')));
+    grp.position.set(q.x, q.y, q.z); grp.rotation.y = Math.atan2(q.ux * q.sgn, q.uz * q.sgn); scene.add(grp);
+    let last = '';
+    scr.onBeforeRender = () => {
+      const m = Math.floor(((G.hour || 0) * 60) % 3), txt = m === 2 ? 'NOW BOARDING' : `NEXT TRAIN ${2 - m} MIN`;
+      if (txt === last) return; last = txt; const g = c.getContext('2d');
+      g.fillStyle = '#060606'; g.fillRect(0, 0, 256, 64); g.fillStyle = m === 2 ? '#7dff6a' : '#ffb21c'; g.font = 'bold 26px Consolas, monospace'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(txt, 128, 33); t.needsUpdate = true;
+    };
+  }
+}
+export const _stations = { elevStations, deckOverBuilding: (p, g, t) => deckOverBuilding(p, p.length / 2, g, t) };   // tests
 // ---------- roof edges: every flat roof gets a parapet (low wall + stone coping); brick/stone/older buildings get a projecting
 // cornice, glass towers a dark metal crown. Corners are mitred so the ring is closed. ----------
 function quadOut(ch, P, n, col, sty) {   // 4 corners [x,y,z]; winding chosen so the face points along n
