@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { G, scene, std, tapped } from './core.js';
 import { isWater } from './terrain.js';
-import { roadGrid, NX, NZ, nodeY, surfaceY, walkY, buildingAt, setRoadGlow, inRoadway } from './city.js';
+import { roadGrid, NX, NZ, nodeY, surfaceY, walkY, buildingAt, setRoadGlow, inRoadway, setLampPools, updateRoadFx } from './city.js';
 import { setCarLights } from './vehicles.js';
 import { setColliders, fromInstances, blockedAt } from './colliders.js';
 import { ui } from './ui.js';
@@ -54,6 +54,7 @@ function rebuild(px, pz) {
   for (const m of [poles, arms, heads]) { m.count = n; m.instanceMatrix.needsUpdate = true; }
   banners.count = nb; banners.instanceMatrix.needsUpdate = true; if (banners.instanceColor) banners.instanceColor.needsUpdate = true;
   setColliders('lampposts', fromInstances(poles, 0.15, 7, [], { brk: 11, kind: 'tip', parts: [arms, heads] }));
+  setLampPools(lamps, px, pz, RAD);   // the roads' night glow follows these lamps (warm pools, dark in between)
 }
 
 // real lights under the nearest few lamps (a fixed number, so shaders never recompile)
@@ -75,7 +76,7 @@ export function updateNightLights(pl) {
   if (Math.hypot(pl.x - cx, pl.z - cz) > 120) rebuild(pl.x, pl.z);
   headM.emissiveIntensity = 0.1 + night * 3;
   updatePool(pl.x, pl.z, night);
-  setRoadGlow(night);
+  setRoadGlow(night); updateRoadFx(G.dt || 0.016);
   setCarLights(night);
   const v = pl.vehicle;
   if (v && tapped('KeyL')) { mode = mode === 'auto' ? (night > 0.35 ? 'off' : 'on') : mode === 'on' ? 'off' : 'on'; ui.toast(mode === 'on' ? '💡 Headlights ON' : '🌑 Headlights OFF', 'Press L to switch', 1500); }

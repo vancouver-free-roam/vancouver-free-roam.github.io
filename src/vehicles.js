@@ -195,7 +195,8 @@ export function parkedCarGeos(type) {
 }
 function carModel(id, color) {
   const g = new THREE.Group(), wheels = [], MD = MODELS[id], type = MD ? MD.base : id, xs = MD?.x || [];
-  const paint = MD?.metal ? std(color, { metalness: 0.95, roughness: 0.42, envMapIntensity: 1.3 }) : std(color, { metalness: 0.6, roughness: 0.28, envMapIntensity: 1.2 });
+  // car paint = coloured base under a glossy clear coat: mostly NON-metal (metalness 0.6 mirrored the pale sky and every car read as white/chrome by day)
+  const paint = MD?.metal ? std(color, { metalness: 0.95, roughness: 0.42, envMapIntensity: 1.3 }) : std(color, { metalness: 0.18, roughness: 0.24, envMapIntensity: 0.85 });
   const B = bodyGeos(id), S = B.S, { L, W } = S, f = -L / 2, r = L / 2;
   addMesh(B.body, paint, 0, 0, 0, g);
   if (!carMatsBiased) {   // details sitting ON the body (plates, arches, trim, lights) win over it; glass sits a hair behind the roof skin

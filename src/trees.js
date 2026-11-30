@@ -8,7 +8,7 @@
 //    distance haze, bare deciduous trees in winter (leaf cards hidden, twig cards shown)
 // Every vertex has an `aT` tag: 0 evergreen foliage, 1 bark, 3 deciduous leaves, 4 deciduous leafy core, 5 bare twigs.
 import * as THREE from 'three';
-import { renderer, sun } from './core.js';
+import { renderer, sun, G } from './core.js';
 sun.shadow.camera.layers.enable(1);   // shadow-only stand-ins live on layer 1 (see NearRing)
 
 const CELL = 256, AW = 4, AH = 2;
@@ -352,7 +352,7 @@ export function makeFoliageMat(HAZE, TIME, AER) {
   // Lambert (not PBR): leaves are matte anyway, and in dense woods it saves ~5 ms a frame (measured in Stanley Park)
   const m = new THREE.MeshLambertMaterial({ map: ATLAS, alphaTest: 0.42, side: THREE.DoubleSide });
   m.onBeforeCompile = sh => {
-    sh.uniforms.uHaze = HAZE; sh.uniforms.uTime = TIME; sh.uniforms.uBare = FOL.bare; sh.uniforms.uSunC = { value: sun.color }; sh.uniforms.uSunI = { get value() { return sun.intensity; } };
+    sh.uniforms.uHaze = HAZE; sh.uniforms.uTime = TIME; sh.uniforms.uBare = FOL.bare; sh.uniforms.uSunC = { value: sun.color }; sh.uniforms.uSunI = { get value() { return sun.intensity * (1 - 0.6 * (G.gloom || 0)); } };   // under a closed canopy little sun gets through the leaves (the understory glowed neon green)
     sh.vertexShader = 'attribute float aT; varying float vT; varying vec3 vLw; varying float vLn; uniform float uTime;\n' + sh.vertexShader
       .replace('#include <begin_vertex>', `#include <begin_vertex>
         vT = aT;

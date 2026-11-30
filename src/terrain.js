@@ -309,7 +309,7 @@ export const HAZE = { value: new THREE.Color(0.42, 0.52, 0.64) };
 export const HAZE_U = { uRidge: { value: new THREE.Color(0.05, 0.08, 0.12) }, uRidgeK: { value: 0.6 }, uAlpen: { value: new THREE.Color(0, 0, 0) } };
 export const AERIAL_GLSL = `uniform vec3 uRidge; uniform float uRidgeK;
 vec3 aerial(vec3 c, vec3 wp) { float d = distance(cameraPosition, wp), alt = exp(-max(wp.y, 0.0) / 2000.0);
-  c = mix(c, uRidge, smoothstep(400.0, 15000.0, d) * uRidgeK * (0.45 + 0.55 * alt));
+  c = mix(c, uRidge, smoothstep(1200.0, 4500.0, d) * (1.0 - exp(-d / 6500.0)) * uRidgeK * (0.5 + 0.5 * alt));   // ridges 5–15 km away turn deep blue-green, each farther one bluer (was a faint linear ramp: flat green mountains)
   return mix(c, uHaze, smoothstep(7000.0, 90000.0, d) * 0.88 * alt); }
 `;
 export function aerialShader(sh, wp) {   // after addSnowShader-style setup: haze the final colour before tone mapping
@@ -429,7 +429,7 @@ function treeShade(g, R, s) {   // darker, cooler ground under the street trees
   for (let i = 0; i < T.length; i += 2) { const x = T[i], z = T[i + 1]; if (x < R.x0 || x > R.x1 || z < R.z0 || z > R.z1) continue; g.beginPath(); g.arc((x - R.x0) * s, (z - R.z0) * s, (2.6 + hash2(x, z) * 1.8) * s, 0, 7); g.fill(); }
 }
 // ---------- ground texture for the city ----------
-const AREA_COL = { park: '#6c9850', grass: '#7a9c58', wood: '#3a3a24', pitch: '#4f9a45', playground: '#c4a479', golf: '#7fb062', beach: '#d6c49a', cemetery: '#6d8f55', industrial: '#8d8a83', rail: '#7d776c', pier: '#9b968c', aero: '#8a8a8a', rock: '#8c8a84' };
+const AREA_COL = { park: '#6c9850', grass: '#7a9c58', wood: '#3a3a24', pitch: '#4f9a45', playground: '#c4a479', golf: '#7fb062', beach: '#c2ac84', cemetery: '#6d8f55', industrial: '#8d8a83', rail: '#7d776c', pier: '#9b968c', aero: '#8a8a8a', rock: '#8c8a84' };
 export let groundCanvas = null;
 function paintGround() {
   const TW = 4096, TH = Math.round(4096 * (CITY.z1 - CITY.z0) / (CITY.x1 - CITY.x0));
@@ -666,21 +666,22 @@ function waterShader(mat, refl) {
           vec2 suv = (vWw.xz - uShalRect.xy) / uShalRect.zw;
           if (suv.x > 0.0 && suv.y > 0.0 && suv.x < 1.0 && suv.y < 1.0) gShal = texture2D(tShal, suv).r;
           float tq = smoothstep(0.0, 0.7, gShal) * (0.35 + 0.65 * uSunny);
-          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.11, 0.46, 0.47), tq * 0.85);
-          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.42, 0.58, 0.5), smoothstep(0.78, 1.0, gShal) * 0.6 * (0.4 + 0.6 * uSunny)); }`)
+          // (these are LINEAR colours: the old values 0.46 / 0.58 were screen colours and lit the shallows milky white in the sun)
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.004, 0.075, 0.08), tq * 0.85);
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.06, 0.085, 0.065), smoothstep(0.8, 1.0, gShal) * 0.5 * (0.4 + 0.6 * uSunny)); }`)
       .replace('#include <opaque_fragment>', `
         if (uReflOn > 0.5 && vRefl.w > 0.0) {
           vec3 V = normalize(cameraPosition - vWw);
           float F = 0.02 + 0.98 * pow(1.0 - clamp(dot(V, gWn), 0.0, 1.0), 5.0);
           float wd3 = distance(cameraPosition, vWw);
           vec2 ruv = vRefl.xy / vRefl.w + vec2(gWn.x * 0.12, gWn.z) * (0.022 + 0.06 * uWet) * mix(1.0, 0.07, smoothstep(60.0, 1500.0, wd3));   // calm water = a nearly clean mirror, stretched a little up and down like real ripples. (Far away a screen-space nudge spans a lot of world: it used to reach past the reflected horizon into the empty part of the reflection image = a whitish smear near the far shore.)
-          vec3 rc = texture2D(tRefl, clamp(ruv, vec2(0.001), vec2(0.999))).rgb * vec3(0.74, 0.88, 0.92);   // sea water reflects darker and teal-tinted (a perfect mirror of the pale horizon sky made the bay milky white; Dav's photos show deep teal-green water)
-          float k = clamp(F * 1.15 + 0.06, 0.0, 0.78) * (1.0 - 0.45 * uWet) * (1.0 - 0.45 * gShal * uSunny);   // you see INTO shallow beach water
+          vec3 rc = texture2D(tRefl, clamp(ruv, vec2(0.001), vec2(0.999))).rgb * vec3(0.62, 0.8, 0.88);   // sea water reflects darker and teal-tinted (a perfect mirror of the pale horizon sky made the bay milky white; Dav's photos show deep teal-green water)
+          float k = clamp(F * 1.0 + 0.035, 0.0, 0.76) * (1.0 - 0.45 * uWet) * (1.0 - 0.45 * gShal * uSunny);   // you see INTO shallow beach water (real Fresnel: the water at your feet shows its own deep colour, not the pale sky)
           outgoingLight = mix(outgoingLight, rc, k);
         }
         #include <opaque_fragment>`);
   };
-  mat.customProgramCacheKey = () => refl ? 'water5r' : 'water5';
+  mat.customProgramCacheKey = () => refl ? 'water6r' : 'water6';
 }
 const _rm = new THREE.Matrix4(), _la = new THREE.Vector3(), _pl = new THREE.Plane(), _cl = new THREE.Vector4(), _q = new THREE.Vector4(), _o = new THREE.Vector3(), _up = new THREE.Vector3(0, 1, 0), _ray = new THREE.Vector3(), _bs = new THREE.Vector2();
 const reflScale = () => { if (REFL.disabled) return 0; const q = G.settings?.quality || 'high'; return q === 'low' ? 0 : q === 'medium' ? 0.33 : 0.5; };
@@ -733,7 +734,7 @@ export function updateReflection(cam) {
     if (o.isMesh && o.geometry?.parameters?.width >= 10000 && o.material?.transparent) { REFL.hide.push(o); return; }   // the weather's 40 km cloud layers (same smear)   // small sprites AND the cumulus/wisp cloud sprites (flat white blobs mirrored = a whitish smear on the water); the moon (huge) stays
     const g = o.geometry; if (!g) return; if (!g.boundingSphere) g.computeBoundingSphere(); const r = g.boundingSphere.radius;
     const m = Array.isArray(o.material) ? o.material[0] : o.material;
-    if (/^road|curb|^water5$/.test(m?.customProgramCacheKey?.() || '')) { REFL.hide.push(o); return; }   // (lakes too: their shader samples the reflection texture, which can't be read while drawing into it = a WebGL feedback-loop warning every frame)   // flat streets, paths and curbs don't show in a reflection
+    if (/^road|curb|^water\d+(\||$)/.test(m?.customProgramCacheKey?.() || '')) { REFL.hide.push(o); return; }   // (lakes too: their shader samples the reflection texture, which can't be read while drawing into it = a WebGL feedback-loop warning every frame)   // flat streets, paths and curbs don't show in a reflection
     if (o.isInstancedMesh) { if (r < 4 && !TREE_MATERIALS.has(m)) REFL.hide.push(o); return; }
     if (r * Math.max(o.scale.x, o.scale.y, o.scale.z) < 5 && !TREE_MATERIALS.has(m)) REFL.hide.push(o);
   }); }
@@ -1099,7 +1100,7 @@ function updateHaze() {
   _scr.setRGB(0.66, 0.76, 0.88).lerp(_tmp.setRGB(0.66, 0.68, 0.71), c).lerp(_tmp.setRGB(0.86, 0.66, 0.62), gold * 0.6).lerp(_tmp.setRGB(0.3, 0.36, 0.55), dusk * 0.8).multiplyScalar(1 - 0.86 * n);
   toRadiance(HAZE.value, _scr.r, _scr.g, _scr.b);
   // ridge blue: the deep blue-green of the nearer North Shore ridges (purple-blue at sunset)
-  _scr.setRGB(0.24, 0.35, 0.47).lerp(_tmp.setRGB(0.4, 0.43, 0.46), c).lerp(_tmp.setRGB(0.38, 0.32, 0.45), gold * 0.55).lerp(_tmp.setRGB(0.13, 0.17, 0.3), dusk * 0.8).multiplyScalar(1 - 0.88 * n);
+  _scr.setRGB(0.2, 0.31, 0.44).lerp(_tmp.setRGB(0.4, 0.43, 0.46), c).lerp(_tmp.setRGB(0.38, 0.32, 0.45), gold * 0.55).lerp(_tmp.setRGB(0.13, 0.17, 0.3), dusk * 0.8).multiplyScalar(1 - 0.88 * n);
   toRadiance(HAZE_U.uRidge.value, _scr.r, _scr.g, _scr.b);
   HAZE_U.uRidgeK.value = 0.78 + 0.12 * c;
   // alpenglow on the snow: pink at sunset, fading on through the blue hour

@@ -130,7 +130,7 @@ function buildChunk(ci, cj) {
   const blooms = BLOOM[G.season] || []; if (blooms.length) for (const [x, z, s] of B) if (hash2(x * 5, z * 5) < 0.45) for (let q = 0; q < 7; q++) { const a = q * 0.9 + hash2(x, z) * 6, r = s * (0.55 + (q % 3) * 0.12); F.push([x + Math.cos(a) * r, z + Math.sin(a) * r, surfaceY(x, z) + s * (0.9 + (q % 2) * 0.35), blooms[Math.floor(hash2(x * 3, z * 7) * blooms.length)]]); }
   inst(bloomGeo, bloomMat, F, ([x, z, y]) => { o.position.set(x, y, z); o.rotation.set(0, 0, 0); o.scale.set(1, 1, 1); }, ([, , , c], cc) => cc.set(c));
   inst(logGeo, woodMat, L, ([x, z, yaw, len, r]) => { o.position.set(x, heightAt(x, z) - r * 0.5, z); o.rotation.set(0, yaw, (hash2(x, z) - 0.5) * 0.06); o.scale.set(len, r, r); },
-    ([x, z], c) => c.setHSL(0.07 + hash2(x, z) * 0.04, 0.14 + hash2(z, x) * 0.2, 0.26 + hash2(x * 3, z) * 0.2));   // silver-grey to warm brown, each log its own
+    ([x, z], c) => c.setHSL(0.07 + hash2(x, z) * 0.04, 0.14 + hash2(z, x) * 0.2, 0.13 + hash2(x * 3, z) * 0.12));   // silver-grey to warm brown, each log its own (HSL here is linear: 0.26–0.46 glowed white in the sun)
   inst(rockGeo, rockMat, K, ([x, z, s]) => { o.position.set(x, heightAt(x, z) - s * 0.2, z); o.rotation.set(hash2(x, z), hash2(z, x) * 6, 0); o.scale.set(s, s, s * (0.8 + hash2(x + 2, z) * 0.4)); }, ([x, z], c) => c.setHSL(0.08 + hash2(x, z) * 0.05, 0.06 + hash2(z, x) * 0.06, 0.28 + hash2(x * 3, z) * 0.14));
   scene.add(grp);
   // you bump into logs and boulders (sit on a log by jumping on it)

@@ -166,22 +166,68 @@ const ROAD_MATS = {
 // seen from far away (flying), roads float a tiny bit higher above the ground so they don't flicker against it
 // (only when you're up high: on the ground the roads stay exactly where cars and people are)
 const ROAD_LIFT = { value: 0 };
+// night light pools (2026-11-29): the street lamps near you are splatted into a light map (streetlights.js calls
+// setLampPools after every rebuild); the roads' night glow follows it, so streets are dark between lamps and lit in warm
+// pools under each one (the old glow lit every street evenly orange). Outside the map an average level is used.
+const LAMP = { tex: { value: null }, rect: { value: new THREE.Vector4(0, 0, 1, 1) } };
+const LAMP_N = 512, lampCv = document.createElement('canvas'); lampCv.width = lampCv.height = LAMP_N;
+export function setLampPools(lamps, cx, cz, rad) {
+  const S = rad * 2 + 120, x0 = cx - S / 2, z0 = cz - S / 2, k = LAMP_N / S, c = lampCv.getContext('2d');
+  c.globalCompositeOperation = 'source-over'; c.fillStyle = '#000'; c.fillRect(0, 0, LAMP_N, LAMP_N); c.globalCompositeOperation = 'lighter';
+  const R = 11 * k;
+  for (const l of lamps) {
+    const px = (l.x - x0) * k, pz = (l.z - z0) * k, g = c.createRadialGradient(px, pz, 0, px, pz, R);
+    g.addColorStop(0, 'rgba(255,255,255,0.95)'); g.addColorStop(0.3, 'rgba(255,255,255,0.55)'); g.addColorStop(0.65, 'rgba(255,255,255,0.16)'); g.addColorStop(1, 'rgba(255,255,255,0)');
+    c.fillStyle = g; c.fillRect(px - R, pz - R, R * 2, R * 2);
+  }
+  if (!LAMP.tex.value) { LAMP.tex.value = new THREE.CanvasTexture(lampCv); LAMP.tex.value.magFilter = LAMP.tex.value.minFilter = THREE.LinearFilter; LAMP.tex.value.generateMipmaps = false; LAMP.tex.value.flipY = false; }
+  LAMP.tex.value.needsUpdate = true; LAMP.rect.value.set(x0, z0, S, S);
+}
+// summer heat mirage (surprise, 2026-11-29): on hot, dry summer afternoons the asphalt far ahead turns into a shimmering
+// "puddle" that mirrors the sky at the horizon, and it moves away as you approach (like a real inferior mirage)
+const HEAT = { value: 0 }, ROAD_T = { value: 0 };
+export function updateRoadFx(dt) {
+  ROAD_T.value += dt;
+  const h = G.hour ?? 12, sunny = G.season === 'summer' ? Math.max(0, 1 - (G.cloud || 0) * 2 - (G.wet || 0) * 3) : 0;
+  const tgt = sunny * smoothstepJS(10.5, 13, h) * (1 - smoothstepJS(17, 19.5, h)) * (1 - (G.night || 0));
+  HEAT.value += (tgt - HEAT.value) * Math.min(1, dt * 0.5);
+}
+export const _roadFx = { HEAT, LAMP };   // tests: _roadFx.HEAT.value = 1 forces the mirage
+function smoothstepJS(a, b, x) { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); }
 for (const k of ['arterial', 'local', 'oneway', 'path', 'trail', 'gravel', 'board', 'steps', 'cycle', 'walk']) ROAD_MATS[k].customProgramCacheKey = () => 'road-' + k;   // each road kind compiles its own shader (three.js would otherwise reuse the first one for all)
 for (const k of ['arterial', 'local', 'oneway', 'path', 'trail', 'gravel', 'board', 'steps', 'cycle', 'walk']) ROAD_MATS[k].onBeforeCompile = sh => {
   sh.uniforms.uRoadLift = ROAD_LIFT;
   sh.uniforms.uSnowLine = SNOW_U.line; sh.uniforms.uCitySnow = SNOW_U.city;
+  sh.uniforms.tLamp = LAMP.tex; sh.uniforms.uLampRect = LAMP.rect; sh.uniforms.uHeat = HEAT; sh.uniforms.uRoadT = ROAD_T;
   sh.vertexShader = 'uniform float uRoadLift;\nvarying vec3 vRw;\n' + sh.vertexShader.replace('#include <project_vertex>', `{ vec3 rw = (modelMatrix * vec4(transformed, 1.0)).xyz; float rd = distance(cameraPosition, rw); transformed.y += max(0.0, rd - 150.0) * ${k === 'walk' || k === 'path' ? '0.0011' : '0.0016'} * uRoadLift; }
 #include <project_vertex>
 vRw = (modelMatrix * vec4(transformed, 1.0)).xyz;`);
   // snow: trails and sidewalks above the snow line (or in a city snowfall) are snowy with packed tracks; streets stay ploughed
   // but get snowy edges + slush
   const trail = k === 'path' || k === 'walk' || k === 'cycle' || k === 'trail' || k === 'gravel' || k === 'board' || k === 'steps', wild = k === 'trail' || k === 'gravel';
-  sh.fragmentShader = 'varying vec3 vRw; uniform float uSnowLine; uniform float uCitySnow;\n' + PARK_GLSL + 'float rsH(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }\n' + sh.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
+  const street = k === 'arterial' || k === 'local' || k === 'oneway';
+  sh.fragmentShader = 'varying vec3 vRw; uniform float uSnowLine; uniform float uCitySnow; uniform sampler2D tLamp; uniform vec4 uLampRect; uniform float uHeat; uniform float uRoadT;\n' + PARK_GLSL + 'float rsH(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }\n' + sh.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
     { float n = rsH(floor(vRw.xz * 0.7)) * 0.5 + rsH(floor(vRw.xz * 0.08)) * 0.5;
       float sm = smoothstep(parkSnow(vRw, uSnowLine) - 40.0, parkSnow(vRw, uSnowLine) + 40.0, vRw.y + (n - 0.5) * 120.0), s = max(sm, uCitySnow * 0.85);
       ${wild || k === 'path' ? 'if (sm > 0.55) discard;' : ''}
       float tracks = rsH(floor(vRw.xz * 3.0)) * 0.25;
-      ${trail ? 'diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.86, 0.89, 0.93) - tracks * 0.35, s * 0.92);' : 'diffuseColor.rgb = mix(diffuseColor.rgb, mix(vec3(0.42, 0.44, 0.46), vec3(0.85, 0.88, 0.92), step(0.72, n)), s * 0.35);'} }`);
+      ${trail ? 'diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.86, 0.89, 0.93) - tracks * 0.35, s * 0.92);' : 'diffuseColor.rgb = mix(diffuseColor.rgb, mix(vec3(0.42, 0.44, 0.46), vec3(0.85, 0.88, 0.92), step(0.72, n)), s * 0.35);'} }`)
+    .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+    { vec2 lu = (vRw.xz - uLampRect.xy) / uLampRect.zw;
+      float lp = (lu.x > 0.0 && lu.y > 0.0 && lu.x < 1.0 && lu.y < 1.0) ? texture2D(tLamp, lu).r : 0.2;
+      totalEmissiveRadiance *= 0.14 + 1.25 * min(lp, 1.0); }`)
+    .replace('#include <opaque_fragment>', `${street ? `
+    if (uHeat > 0.01) { vec3 Vm = cameraPosition - vRw; float dm = length(Vm), gz = Vm.y / dm;
+      float mir = uHeat * smoothstep(0.052, 0.016, gz) * smoothstep(22.0, 55.0, dm) * (1.0 - smoothstep(320.0, 650.0, dm));
+      float wob = sin(vRw.x * 0.83 + vRw.z * 0.61 + uRoadT * 3.1) * sin(vRw.z * 1.27 - vRw.x * 0.4 - uRoadT * 2.3);
+      mir *= smoothstep(-0.9, 0.3, wob + 0.4);
+      #ifdef USE_FOG
+        vec3 skyM = fogColor * 1.9;
+      #else
+        vec3 skyM = vec3(1.2, 1.4, 1.6);
+      #endif
+      outgoingLight = mix(outgoingLight, skyM, mir * 0.7); }` : ''}
+    #include <opaque_fragment>`);
 };
 
 // collects ribbons per chunk + material
@@ -606,7 +652,7 @@ float fNoise(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * 
         if (in2 > 0.5) { fFl = fract(up2 / P.x); fCl = fract(fU2 / P.y); }
       }
       float fR = fHash(floor(vec3(fU / P.y, up / P.x, vWN.x * 3.0 + vWN.z * 7.0)) + 0.5 + sd);
-      float fBl = step(0.86, fR);
+      float fBl = step(sty < 0.5 ? 0.97 : 0.86, fR);   // closed blinds (curtain walls: rare, and still behind the glass, see below)
       vec3 wall = diffuseColor.rgb;
       // weathering: faint vertical streaks + grime near the ground (not on glass)
       float streak = fHash(vec3(floor(fU * 0.8), 1.0, sd)) * 0.5 + fHash(vec3(floor(fU * 2.3), 2.0, sd)) * 0.5;
@@ -614,8 +660,8 @@ float fNoise(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * 
       // soft stains and sun-faded patches (smooth noise, readable from any distance), a concrete foundation strip on houses
       if (sty > 0.5 && sty < 5.5) wall *= 0.9 + 0.17 * fNoise(vWP * 0.33 + sd * 17.0) + 0.06 * fNoise(vWP * 1.7 + sd * 5.0);
       if (sty > 2.5 && sty < 3.5) wall = mix(wall, vec3(0.5, 0.49, 0.46), step(rel, 0.55) * fWall);
-      vec3 fGl = gl * (0.75 + 0.5 * fR) + wall * 0.08;
-      fGl = mix(fGl, vec3(0.55, 0.5, 0.42), fBl * 0.6);
+      vec3 fGl = gl * (sty < 0.5 ? 0.9 + 0.2 * fR : 0.75 + 0.5 * fR) + wall * 0.08;   // curtain-wall panes vary only a little (a strong per-pane checker read as tiles)
+      fGl = mix(fGl, vec3(0.55, 0.5, 0.42), fBl * (sty < 0.5 ? 0.25 : 0.6));
       float wyG = (fFl - (0.5 - P.w * 0.5)) / P.w, wxG = (fCl - (0.5 - P.z * 0.5)) / P.z;
       if (sty > 0.5 && sty < 5.5) {
         // glass reflects the sky (lighter towards the top of each pane) with a soft diagonal sheen
@@ -695,9 +741,16 @@ float fNoise(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * 
       fWin = max(fWin, shopWin);
       float fLit = (fWin * step(fR, 0.25 + 0.35 * sd) + shopWin * 0.7) * uNight;`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
-      roughnessFactor = mix(roughnessFactor, mix(gm.x, 0.8, fBl), fWin); roughnessFactor = mix(roughnessFactor, 0.9, fTop);`)
+      roughnessFactor = mix(roughnessFactor, mix(gm.x, sty < 0.5 ? 0.12 : 0.8, fBl), fWin); roughnessFactor = mix(roughnessFactor, 0.9, fTop);`)
       .replace('#include <metalnessmap_fragment>', `#include <metalnessmap_fragment>
-      metalnessFactor = mix(metalnessFactor, mix(gm.y, 0.0, fBl), fWin); metalnessFactor = mix(metalnessFactor, 0.0, fTop);`)
+      metalnessFactor = mix(metalnessFactor, mix(gm.y, sty < 0.5 ? 0.7 : 0.0, fBl), fWin); metalnessFactor = mix(metalnessFactor, 0.0, fTop);`)
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+      // curtain-wall panes are never perfectly flat or perfectly aligned: each one bows and tilts a hair, so the sky
+      // reflection breaks up pane by pane like on real glass towers (instead of one flat mirror colour)
+      if (sty < 0.5 && fWin > 0.5) { vec3 Tg = abs(vWN.x) > abs(vWN.z) ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
+        float px = fract(fU / 1.5) - 0.5, py = fFl - 0.5;
+        vec3 bend = Tg * (px * 0.07 + (fract(fR * 3.7) - 0.5) * 0.06) + vec3(0.0, 1.0, 0.0) * (py * 0.05 + (fract(fR * 7.1) - 0.5) * 0.05);
+        normal = normalize(normal + (viewMatrix * vec4(bend, 0.0)).xyz); }`)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
       totalEmissiveRadiance += fLit * mix(vec3(1.0, 0.8, 0.52), vec3(0.75, 0.85, 1.0), step(0.8, fract(fR * 5.7))) * (0.55 + 0.6 * fR);   // warm lamps, the odd cool TV-blue window`);
   };

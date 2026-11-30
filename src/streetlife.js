@@ -20,7 +20,7 @@ const typeAt = h => { for (let i = 0; i < CUM.length; i++) if (h <= CUM[i]) retu
 const sets = {};
 const o = new THREE.Object3D(), col = new THREE.Color();
 function initSets() {
-  const paintM = std('#ffffff', { metalness: 0.55, roughness: 0.3, envMapIntensity: 1.1 }), darkM = std('#15171a', { metalness: 0.6, roughness: 0.25 });
+  const paintM = std('#ffffff', { metalness: 0.18, roughness: 0.26, envMapIntensity: 0.85 }), darkM = std('#15171a', { metalness: 0.6, roughness: 0.25 });
   for (const t of new Set(TYPES)) {
     const g = parkedCarGeos(t), mk = (geo, mat) => { const m = new THREE.InstancedMesh(geo, mat, CAP); m.count = 0; m.castShadow = true; m.receiveShadow = true; m.frustumCulled = false; scene.add(m); return m; };
     sets[t] = { paint: mk(g.paint, paintM), dark: mk(g.dark, darkM), L: g.L, W: g.W, n: 0 };
