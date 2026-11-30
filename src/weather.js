@@ -66,23 +66,7 @@ const snowGeo = new THREE.BufferGeometry(); snowGeo.setAttribute('position', new
 const flake = canvasTex(32, 32, (c, w, h) => { const g = c.createRadialGradient(16, 16, 1, 16, 16, 15); g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(1, 'rgba(255,255,255,0)'); c.fillStyle = g; c.fillRect(0, 0, w, h); }, false);
 const snow = new THREE.Points(snowGeo, new THREE.PointsMaterial({ size: 0.35, map: flake, transparent: true, depthWrite: false, opacity: 0.9 })); snow.frustumCulled = false; snow.visible = false;
 
-// ---------- cloud layer ----------
-const cloudTex = canvasTex(512, 512, (c, w, h) => {
-  const img = c.createImageData(w, h);
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    // tileable fbm
-    let v = 0, a = 0.5, f = 4;
-    for (let o = 0; o < 5; o++) { const P = f; const nx = x / w * P, ny = y / h * P; const i = Math.floor(nx), j = Math.floor(ny), fx = nx - i, fy = ny - j, u = fx * fx * (3 - 2 * fx), vv = fy * fy * (3 - 2 * fy); const hh = (a2, b2) => hash2(((a2 % P) + P) % P + o * 97, ((b2 % P) + P) % P); v += a * (hh(i, j) + (hh(i + 1, j) - hh(i, j)) * u + (hh(i, j + 1) - hh(i, j)) * vv + (hh(i, j) - hh(i + 1, j) - hh(i, j + 1) + hh(i + 1, j + 1)) * u * vv); a *= 0.5; f *= 2; }
-    const k = (y * w + x) * 4, al = clamp((v - 0.35) * 2.2, 0, 1);
-    img.data[k] = img.data[k + 1] = img.data[k + 2] = 235; img.data[k + 3] = al * 255;
-  }
-  c.putImageData(img, 0, 0);
-});
-cloudTex.repeat.set(5, 5);
-const cloudMat = new THREE.MeshBasicMaterial({ map: cloudTex, transparent: true, depthWrite: false, side: THREE.DoubleSide, opacity: 0, color: 0xdfe5ea });
-const clouds = new THREE.Mesh(new THREE.PlaneGeometry(40000, 40000).rotateX(-Math.PI / 2), cloudMat);
-const cloudsLow = new THREE.Mesh(new THREE.PlaneGeometry(40000, 40000).rotateX(-Math.PI / 2), cloudMat.clone());
-cloudsLow.material.map = cloudTex.clone(); cloudsLow.material.map.repeat.set(9, 9); cloudsLow.material.map.needsUpdate = true;
+// (the cloud layers are volumetric now: clouds.js reads W.type and G.cloud)
 
 // ---------- rainbow ----------
 const rainbow = new THREE.Group();
@@ -138,7 +122,7 @@ function splash(x, y, z, speed) {
 export const splashStats = { soaked: 0 };
 
 export function initWeather() {
-  scene.add(rain, snow, clouds, cloudsLow, rainbow, bolt, puddles, spray);
+  scene.add(rain, snow, rainbow, bolt, puddles, spray);
   setWeather(rollWeather(), { quiet: true });
   Object.assign(W.cur, TYPES[W.type]);
 }
@@ -183,14 +167,6 @@ export function updateWeather(dt, pl) {
     }
     snowGeo.setDrawRange(0, m); snowGeo.attributes.position.needsUpdate = true;
   }
-  // clouds drift with the wind
-  clouds.position.set(cx, 1500, cz); cloudsLow.position.set(cx, Math.max(650, ground + 450), cz);
-  cloudTex.offset.set((G.t * 0.0004 + cx / 8000) % 1, (G.t * 0.0002 + cz / 8000) % 1);
-  cloudsLow.material.map.offset.set((G.t * 0.0007 + cx / 4444) % 1, (cz / 4444) % 1);
-  // flying up to / above a cloud layer: it turns see-through so you can still see the ground
-  const thin = y => 1 - 0.8 * clamp((camera.position.y - (y - 260)) / 300, 0, 1);
-  cloudMat.opacity = clamp((W.cur.cloud - 0.15) * 1.1, 0, 0.95) * thin(1500); cloudsLow.material.opacity = clamp((W.cur.cloud - 0.6) * 2, 0, 0.85) * thin(cloudsLow.position.y);
-  const shade = 1 - G.cloud * 0.45 - G.night * 0.7; cloudMat.color.setScalar(shade); cloudsLow.material.color.setScalar(shade * 0.92);
   // stormy water
   if (waterMat) { const s = 0.35 + G.wet * 0.5; waterMat.normalScale.set(s, s); waterMat.roughness = 0.07 + G.cloud * 0.12; }
   setWetness(G.wet);
