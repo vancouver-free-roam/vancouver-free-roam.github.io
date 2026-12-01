@@ -10,6 +10,8 @@ import { hullGeo, planeModel } from './vehicles.js';
 import { waterPath } from './island.js';
 import { discover } from './missions.js';
 import { ui } from './ui.js';
+import { initPort, updatePort, PORT } from './port.js';   // Centerm + Vanterm container terminals, grain terminals (2026-11-30)
+import { cargoShip, placeShip, updateCargoShips } from './cargoships.js';   // solid, boardable cargo ships
 
 // fuse a group of plain coloured parts into ONE mesh (one draw instead of dozens); textured parts are kept as they are
 const BAKED = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6 });
@@ -148,44 +150,23 @@ function anchorShips() {
       if (!deep(x, z, -14) || nearLand(x, z, 350) || placed.some(([a, b]) => Math.hypot(a - x, b - z) < 600)) continue;
       placed.push([x, z]);
       const kind = pick(['bulk', 'bulk', 'container', 'tanker']), L = kind === 'container' ? R(220, 300) : R(170, 230);
-      const g = freighter(kind, L, pick(['#1d1d1f', '#14365c', '#6b1d1d', '#2c3e50', '#1f5130', '#4a4a4a']));
-      anchored.push({ g, x, z, yaw0: 0.6 + R(-0.12, 0.12), ph: Math.random() * 6 });
+      // solid + boardable (cargoships.js); they hold still (a swinging ship would leave its walkable deck behind)
+      const S = cargoShip(kind, L, pick(['#1d1d1f', '#14365c', '#6b1d1d', '#2c3e50', '#1f5130', '#4a4a4a', '#7a1f1f']));
+      S.anchored = true; placeShip(S, x, z, 0.6 + R(-0.25, 0.25)); S.ph = Math.random() * 6; anchored.push(S);
     }
   }
 }
 
-// ---------- the container port (Centerm, East Vancouver waterfront) ----------
-function gantry() {
-  const g = new THREE.Group(), red = std('#c0392b'), white = std('#e8e8e4');
-  for (const s of [-1, 1]) for (const t of [-1, 1]) addMesh(new THREE.BoxGeometry(1.6, 42, 1.6), s > 0 ? red : white, s * 8, 21, t * 14, g);
-  addMesh(new THREE.BoxGeometry(18, 3, 2.5), red, 0, 42, 0, g);
-  addMesh(new THREE.BoxGeometry(2.5, 3, 95), white, 0, 46, -22, g);   // boom out over the ship
-  addMesh(new THREE.BoxGeometry(6, 4, 8), std('#2c3e50'), 0, 43, -8, g);
-  for (const t of [-1, 1]) addMesh(new THREE.BoxGeometry(1.2, 14, 1.2), white, 0, 52, t * 6, g);
-  g.traverse(o => { if (o.isMesh) o.castShadow = true; });
-  return g;
-}
-let port = null;
-function buildPort() {
-  // find the shoreline north of the terminal, and lay the berth along it
-  let [x, z] = toXZ(49.2868, -123.0800); let k = 0; while (!isWater(x, z) && k++ < 120) z -= 5;
-  if (k >= 120) return; const bx = x, bz = z;   // first water point (berth line)
-  const yaw = Math.PI / 2;                      // shore runs east-west here
-  const ship = freighter('container', 260, '#14365c'); ship.position.set(bx, 0, bz - 24); ship.rotation.y = yaw;
-  for (let i = 0; i < 4; i++) { const c = bake(gantry()); c.position.set(bx - 90 + i * 60, Math.max(heightAt(bx - 90 + i * 60, bz + 18), 1.5), bz + 18); c.rotation.y = yaw - Math.PI / 2 + Math.PI; scene.add(c); }
-  const list = []; for (let r = 0; r < 8; r++) for (let c = 0; c < 14; c++) { const px = bx - 160 + c * 13.5, pz = bz + 45 + r * 3.2, h0 = heightAt(px, pz); if (h0 < 1 || isWater(px, pz)) continue; const tiers = 1 + Math.floor(hash2(r * 3.1, c * 7.7) * 4); for (let t = 0; t < tiers; t++) list.push([px, h0 + t * 2.6, pz, Math.PI / 2]); }
-  if (list.length) containerStack(list);
-  port = { x: bx, z: bz };
-}
+// ---------- the container port: see port.js (Centerm + Vanterm, rebuilt 2026-11-30) ----------
 
 // ---------- a container ship sailing in under Lions Gate (with tugs), and out again ----------
 let mover = null;
 function buildMover() {
-  const a = toXZ(49.300, -123.235), m1 = toXZ(49.3147, -123.1395), m2 = toXZ(49.3005, -123.1100), b = port ? [port.x + 260, port.z - 60] : toXZ(49.2925, -123.0650);
+  const a = toXZ(49.300, -123.235), m1 = toXZ(49.3147, -123.1395), m2 = toXZ(49.3005, -123.1100), b = PORT.moverEnd || toXZ(49.2925, -123.0650);
   const pts = [...waterPath(a, m1, 120, 1500), ...waterPath(m1, m2, 60, 800).slice(1), ...waterPath(m2, b, 80, 1200).slice(1)];
   const len = [0]; for (let i = 1; i < pts.length; i++) len.push(len[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
-  const g = freighter('container', 230, '#6b1d1d'), tugs = [0, 1].map(() => { const t = new THREE.Group(); addMesh(hullGeo(9, 3.5, 26, 6), std('#c0392b'), 0, -1.5, 0, t); addMesh(new THREE.BoxGeometry(7, 4, 9), std('#f4f4f0'), 0, 4, 2, t); addMesh(new THREE.BoxGeometry(5, 2, 5), std('#2c3e50'), 0, 7, 1, t); addMesh(new THREE.CylinderGeometry(0.7, 0.7, 4, 8), std('#111'), 0, 9, 4, t); scene.add(t); return bake(t); });
-  mover = { g, tugs, pts, len, s: R(0, len[len.length - 1]), dir: 1, wait: 0 };
+  const S = placeShip(cargoShip('container', 230, '#6b1d1d'), pts[0][0], pts[0][1], 0, true), g = S.g, tugs =[0, 1].map(() => { const t = new THREE.Group(); addMesh(hullGeo(9, 3.5, 26, 6), std('#c0392b'), 0, -1.5, 0, t); addMesh(new THREE.BoxGeometry(7, 4, 9), std('#f4f4f0'), 0, 4, 2, t); addMesh(new THREE.BoxGeometry(5, 2, 5), std('#2c3e50'), 0, 7, 1, t); addMesh(new THREE.CylinderGeometry(0.7, 0.7, 4, 8), std('#111'), 0, 9, 4, t); scene.add(t); return bake(t); });
+  mover = { g, S, tugs, pts, len, s: R(0, len[len.length - 1]), dir: 1, wait: 0 };
 }
 function moverAt(s) { const { pts, len } = mover; let i = 1; while (i < len.length - 1 && len[i] < s) i++; const t = clamp((s - len[i - 1]) / (len[i] - len[i - 1] || 1), 0, 1), a = pts[i - 1], b = pts[i]; return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, Math.atan2(-(b[0] - a[0]), -(b[1] - a[1]))]; }
 
@@ -316,16 +297,18 @@ function setCruise() {
   }
 }
 export function initShips() {
-  CP = canadaPlace(); setCruise(); anchorShips(); buildPort(); buildMover(); buildPiers(); marinas(); buildMinis(); buildSeaplanes();
+  CP = canadaPlace(); setCruise(); initPort(); anchorShips(); buildMover(); buildPiers(); marinas(); buildMinis(); buildSeaplanes();
 }
 export function updateShips(dt, pl) {
   if (G.season !== cruiseSeason) setCruise();
   CP.sailMat.emissiveIntensity = (G.night || 0) > 0.5 ? 0.35 : 0;
-  for (const s of anchored) { s.g.position.set(s.x, Math.sin(G.t * 0.3 + s.ph) * 0.2, s.z); s.g.rotation.set(Math.sin(G.t * 0.25 + s.ph) * 0.006, s.yaw0 + Math.sin(G.t * 0.004 + s.ph) * 0.4, Math.sin(G.t * 0.35 + s.ph) * 0.01); }
+  for (const s of anchored) s.g.position.y = Math.sin(G.t * 0.3 + s.ph) * 0.06;   // a slow, tiny swell (the walkable deck stays put)
+  updatePort(dt, pl); updateCargoShips(dt, pl);
   if (mover) {
     const L = mover.len[mover.len.length - 1];
     if (mover.wait > 0) mover.wait -= dt; else { mover.s += mover.dir * 5 * dt; if (mover.s > L || mover.s < 0) { mover.s = clamp(mover.s, 0, L); mover.dir *= -1; mover.wait = 240; } }
     const [x, z, yaw] = moverAt(mover.s), y2 = mover.dir > 0 ? yaw : yaw + Math.PI; mover.g.position.set(x, Math.sin(G.t * 0.3) * 0.15, z); mover.g.rotation.y = y2;
+    mover.S.x = x; mover.S.z = z; mover.S.yaw = y2;   // its moving hull (boats + swimmers get pushed out)
     mover.tugs.forEach((t, i) => { const [tx, tz, ty] = moverAt(clamp(mover.s + mover.dir * (i ? -150 : 140), 0, L)); t.position.set(tx + Math.cos(ty) * (i ? 18 : -18), Math.sin(G.t * 0.8 + i) * 0.2, tz - Math.sin(ty) * (i ? 18 : -18)); t.rotation.y = mover.dir > 0 ? ty : ty + Math.PI; });
   }
   for (const m of minis) { if (m.wait > 0) { m.wait -= dt; continue; } const L = m.len[m.len.length - 1]; m.s = (m.s + 3.2 * dt) % L; const [x, z, yaw] = pathAt(m, m.s); m.g.position.set(x, Math.sin(G.t * 2 + m.s) * 0.06, z); m.g.rotation.y = yaw; }

@@ -5,6 +5,7 @@ import { SPECIES_GEO, makeFoliageMat, NearRing, FOL, fernGeo, shrubGeo, logGeo, 
 import { PARKDATA } from './parkdata.js';
 import './alpineinject.js';   // (adds the Garibaldi/Joffre trails to window.MAP before city.js reads it)
 import { ALPINE } from './alpinedata.js';
+import { portFlat } from './portflat.js';   // Centerm + Vanterm container terminals: level fill (port.js)
 
 // ---------- elevation data ----------
 const decode = D => { const s = atob(D.b64); const u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); D.arr = new Int16Array(u.buffer); return D; };
@@ -46,7 +47,7 @@ function demFix(x, z, h) {
   return h;
 }
 function demH(x, z) {
-  let h = demFix(x, z, demRaw(x, z));
+  let h = portFlat(x, z, demFix(x, z, demRaw(x, z)));
   for (const Q of QUARRIES) {
     if (x < Q.x0 || x > Q.x1 || z < Q.z0 || z > Q.z1 || !inPoly(x, z, Q.p)) continue;
     if (Q.floor === null) { let m = 1e9; const p = Q.p; for (let i = 0; i < p.length; i += 2) { const j = (i + 2) % p.length; for (let t = 0; t < 1; t += 0.2) m = Math.min(m, demRaw(p[i] + (p[j] - p[i]) * t, p[i + 1] + (p[j + 1] - p[i + 1]) * t)); } Q.floor = m - Q.depth; }

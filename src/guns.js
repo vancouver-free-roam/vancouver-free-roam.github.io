@@ -968,7 +968,7 @@ function wallNormal(b, p, d) {
 // is this spot on the wall a window? Towers are mostly glass; other buildings have rows of windows per floor
 function isWindow(b, p) {
   const base = b.base ?? 0, y = p.y - base, tall = b.top - base > 25;
-  if (y < 0.4) return false;
+  if (y < 0.4 || b.ship) return false;   // ship hulls, container stacks (cargoships.js / port.js) are steel, not glass
   if (tall && y > 4) return (Math.floor((p.x + p.z) / 1.6) % 7) !== 0;   // curtain wall, the odd mullion/spandrel
   const fh = b.house ? 2.9 : 3.4, f = (y % fh) / fh, along = ((p.x * 0.7 + p.z * 0.7) % 3 + 3) % 3;
   if (y < fh && !b.house) return f > 0.12 && f < 0.88;   // shopfronts / lobbies: big glass

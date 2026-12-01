@@ -24,6 +24,8 @@ import { alpinePrompt } from './alpine.js';
 import { trailsPrompt } from './trails.js';
 import { minigamePrompt } from './minigames.js';
 import { boatPrompt } from './boats.js';
+import { shipPrompt } from './cargoships.js';
+import { portPrompt } from './port.js';
 import { faunaPrompt } from './fauna.js';
 import { gunPrompt } from './guns.js';
 import { parkedSpots } from './streetlife.js';
@@ -794,6 +796,13 @@ export const SECRETS = [
   ['clevelanddam', 'Cleveland Dam', 'The 91 m concrete dam holding back Capilano Lake, the drinking water for half of Metro Vancouver. Walk across the crest and watch the spillway roar.'],
   ['bloedel', 'Into the Jungle', 'You walked into the Bloedel Conservatory, the bubble dome on top of Little Mountain: a tropical rainforest with free-flying parrots, in the middle of Vancouver.'],
   ['liondance', 'Lion Dance', 'You met the lion dance on East Pender. In Chinese tradition the lion scares off bad luck with drums, cymbals and firecrackers, especially at Lunar New Year, when Vancouver\'s Chinatown parade draws huge crowds.'],
+  ['portcranes', 'Big Orange Giants', 'You walked onto Centerm, the container terminal at the foot of Main Street. Its ship-to-shore cranes reach 80 m up and lift 30-tonne boxes off ships carrying 10,000+ containers.'],
+  ['cranewave', 'Wave From the Sky', 'A crane operator 40 m up flashed the lights and waved at you. They sit looking straight down between their feet for a whole shift.'],
+  ['stowaway', 'Stowaway', 'You opened a container and a raccoon jumped out. Port inspectors really do find animal stowaways in shipping containers every year.'],
+  ['boardship', 'All Aboard', 'You climbed a pilot ladder up the side of a cargo ship. BC coast pilots do this from a moving boat, in the dark, in winter storms.'],
+  ['shipbridge', 'On the Bridge', 'You stood on the bridge of a cargo ship. Ships waiting in English Bay for a berth can sit at anchor for days or even weeks.'],
+  ['shipcat', 'The Ship\'s Cat', 'You met Bosun, the ship\'s cat. Sailors have kept cats aboard for thousands of years to keep rats out of the cargo.'],
+  ['pilotrun', 'Pilot Boat', 'You delivered a marine pilot to a freighter. Every big ship entering Burrard Inlet must carry a local BC coast pilot under the Lions Gate Bridge.'],
   ['kitspool', 'Saltwater Laps', 'You swam in Kitsilano Pool: 137 m of heated saltwater right on Kits Beach, Canada\'s longest pool, open since 1931.'],
   ['polarbear', 'Polar Bear', 'You charged into English Bay with the Polar Bear Swim. Vancouverites have done it every New Year\'s Day since 1920, often in costume, with thousands of people.'],
   ['leafpile', 'Crunch Time', 'You crashed through a pile of fall leaves. Vancouver\'s maples, oaks and chestnuts drop millions of leaves every October, and every kid knows what they\'re for.'],
@@ -1090,6 +1099,8 @@ export function updateMissions(dt) {
   if (!prompt && near('gassyjack')) { prompt = '<kbd>E</kbd> Talk to Gassy Jack'; if (tapped('KeyE')) ui.toast('🗿 "…"', 'He is a statue. But somehow, he still talks too much.'); }
   if (!prompt && near('laughter')) { prompt = '<kbd>E</kbd> Laugh with them'; if (tapped('KeyE')) { sfx.beep?.(); ui.toast('😂 HAHAHAHA', 'A passing tourist joins in. Now everyone is laughing.'); player.karma += 0; } }
   if (!prompt) prompt = boatPrompt(player);   // charter boats (within 9 m of a host; and on-board offers during a charter)
+  if (!prompt) prompt = shipPrompt(player);   // cargo ships: pilot ladders, the captain, the pilot-boat job (cargoships.js)
+  if (!prompt) prompt = portPrompt(player);   // the port: the stowaway container (port.js)
   if (!prompt) prompt = liftPrompt(player);
   if (!prompt) prompt = transitPrompt(player);
   if (!prompt) prompt = gunPrompt(player);   // guns.js: downed animals, hidden finds, gun shop + range desk
