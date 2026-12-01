@@ -299,6 +299,15 @@ let lastMouse = 0, camFrac = 1, camMode = 0, fpHidden = false;
 export const camModeNow = () => camMode;   // guns.js: first-person aiming when C is on first person
 const CAM_MODES = ['🎥 Normal camera', '🔭 Far camera', '👀 First-person view', '🦅 Bird\'s-eye view'];
 const _dir = new THREE.Vector3();
+// Aircraft in bird's-eye view: before easing toward the wanted spot, move the camera by however far its target moved
+// this frame. Plain easing trails a fast plane by a gap that depends on that frame's length, so with uneven frame
+// times (normal while flying) the gap changed by metres every frame and the view jerked. (Normal/far views snap.)
+const camCarry = new THREE.Vector3(); let camCarryOk = false, camFollowYaw = null;
+function carryCam(on, tx, ty, tz) {
+  // window.__noCamCarry = test switch (tools/flycheck.js measures before/after in one session)
+  if (on && camCarryOk && !window.__noCamCarry) { const ddx = tx - camCarry.x, ddy = ty - camCarry.y, ddz = tz - camCarry.z; if (Math.abs(ddx) + Math.abs(ddy) + Math.abs(ddz) < 300) camera.position.add(_dir.set(ddx, ddy, ddz)); }
+  camCarry.set(tx, ty, tz); camCarryOk = on;
+}
 // tree crowns near the city, for camera collision (built once)
 let treeGrid = null; const TG = 20;
 function buildTreeGrid() {
@@ -321,13 +330,13 @@ function treeHit(x, y, z) {
   return false;
 }
 // how far along the line from the player to the camera we can go before hitting something (0..1)
-function clearFraction(tx, ty, tz, cx, cy, cz) {
+function clearFraction(tx, ty, tz, cx, cy, cz, noTrees) {
   if (!treeGrid) buildTreeGrid();
   const N = 18;
   for (let i = 2; i <= N; i++) {
     const f = i / N, x = tx + (cx - tx) * f, y = ty + (cy - ty) * f, z = tz + (cz - tz) * f;
     const b = buildingAt(x, z); if (b && y < b.top + 0.5 && y > b.base) return (i - 1.5) / N;
-    if (treeHit(x, y, z)) return (i - 1.5) / N;
+    if (!noTrees && treeHit(x, y, z)) return (i - 1.5) / N;
   }
   return 1;
 }
@@ -338,7 +347,7 @@ export function updateCamera(dt) {
   G.camYaw -= G.mouse.dx * 0.0025 * sens; G.camPitch = clamp(G.camPitch + G.mouse.dy * 0.0022 * sens * inv, -0.35, 1.35);
   G.camDist = clamp(G.camDist + G.mouse.wheel * 1.2, 2.5, 60);
   if (tapped('KeyC') && !G.dialogOpen && !player.transit) { camMode = (camMode + 1) % 4; ui.toast(CAM_MODES[camMode], 'Press C to switch camera', 1500); }
-  const v = player.vehicle;
+  const v = player.vehicle, air = !!v && !player.transit && (v.d.kind === 'plane' || v.d.kind === 'heli');
   // first-person: hide your own body (put it back when you switch away)
   if (camMode === 2 && !player.transit) { player.model.grp.visible = false; fpHidden = true; }
   else if (fpHidden) { fpHidden = false; player.model.grp.visible = !player.transit && (!v || !!v.d.show); }
@@ -350,11 +359,12 @@ export function updateCamera(dt) {
     const p = G.camPitch - 0.25, cp = Math.cos(p);
     _dir.set(-Math.sin(G.camYaw) * cp, -Math.sin(p), -Math.cos(G.camYaw) * cp);
     camera.lookAt(camera.position.x + _dir.x, camera.position.y + _dir.y, camera.position.z + _dir.z);
-    return;
+    camCarryOk = false; camFollowYaw = null; return;
   }
   if (camMode === 3 && !player.transit) {
     const up = 55 + (v ? Math.min(60, v.speedAbs * 1.2) : 0) + (player.flying ? 40 : 0);
     camPos.set(player.x + Math.sin(G.camYaw) * 6, player.y + up, player.z + Math.cos(G.camYaw) * 6);
+    carryCam(air, player.x, player.y, player.z); camFollowYaw = null;
     camera.position.lerp(camPos, Math.min(1, dt * 6)); camera.lookAt(player.x, player.y, player.z);
     return;
   }
@@ -370,7 +380,10 @@ export function updateCamera(dt) {
       if (Math.abs(camera.fov - want) > 0.05) { camera.fov += (want - camera.fov) * Math.min(1, dt * 2.5); camera.updateProjectionMatrix(); }
       if (light && camMode === 0) { dist *= 1 - Math.min(0.25, sp * 0.018); h = 1.8 - Math.min(0.5, sp * 0.035); }
     } else if (camera.fov !== 65) { camera.fov += (65 - camera.fov) * Math.min(1, dt * 3); if (Math.abs(camera.fov - 65) < 0.05) camera.fov = 65; camera.updateProjectionMatrix(); }
-    if (G.t - lastMouse > 1.2 && (v.speedAbs > 2 || v.d.kind === 'plane')) { G.camYaw += wrapAngle(v.yaw - G.camYaw) * Math.min(1, dt * 2.5); G.camPitch += ((v.d.kind === 'plane' ? 0.18 - v.pitch * 0.5 : 0.22) - G.camPitch) * Math.min(1, dt * 1.5); }
+    // aircraft: the swing behind a turn is solved exactly for the turn rate (lags ω/2.5 whatever the frame length);
+    // the plain per-frame ease lagged by a frame-length-dependent amount, so turns at uneven frame times shook the view
+    const yawW = air && camFollowYaw !== null && dt > 0 && !window.__noCamCarry ? clamp(wrapAngle(v.yaw - camFollowYaw) / dt, -3, 3) : null; camFollowYaw = air ? v.yaw : null;
+    if (G.t - lastMouse > 1.2 && (v.speedAbs > 2 || v.d.kind === 'plane')) { if (yawW !== null) { const e = wrapAngle(G.camYaw - (v.yaw - yawW * dt)); G.camYaw = v.yaw - yawW / 2.5 + (e + yawW / 2.5) * Math.exp(-2.5 * dt); } else G.camYaw += wrapAngle(v.yaw - G.camYaw) * Math.min(1, dt * 2.5); G.camPitch += ((v.d.kind === 'plane' ? 0.18 - v.pitch * 0.5 : 0.22) - G.camPitch) * Math.min(1, dt * 1.5); }
   } else if (player.board && G.t - lastMouse > 1) G.camYaw += wrapAngle(player.yaw - G.camYaw) * Math.min(1, dt * 2);
   // the camera's height follows a SMOOTHED copy of yours, so little road bumps, curbs and kerb edges don't shake the view
   const moving = v || player.transit, rawY = player.y + h;
@@ -383,11 +396,15 @@ export function updateCamera(dt) {
   const cp = Math.cos(G.camPitch), dx = Math.sin(G.camYaw) * dist * cp, dy = Math.sin(G.camPitch) * dist, dz = Math.cos(G.camYaw) * dist * cp;
   // pull the camera in if a building or tree is in the way; ease back out when it clears. In a vehicle it eases IN too
   // (street trees whizzing past used to make it snap in and out every second)
-  const f = player.transit ? 1 : clearFraction(camTarget.x, camTarget.y, camTarget.z, camTarget.x + dx, camTarget.y + dy, camTarget.z + dz);
+  const f = player.transit ? 1 : clearFraction(camTarget.x, camTarget.y, camTarget.z, camTarget.x + dx, camTarget.y + dy, camTarget.z + dz, air);   // aircraft see through tree crowns (low over forests the camera lunged in at every tall fir)
   camFrac = f < camFrac ? (v ? camFrac + (f - camFrac) * Math.min(1, dt * 9) : f) : camFrac + (f - camFrac) * Math.min(1, dt * 2.5);
   const k = Math.max(camFrac, Math.min(1, 1.6 / dist));
   camPos.set(camTarget.x + dx * k, camTarget.y + dy * k, camTarget.z + dz * k);
   const gy = surfaceY(camPos.x, camPos.z, camPos.y) + 0.6; if (camPos.y < gy) camPos.y = gy; { const cw = waterLevel(camPos.x, camPos.z); if (camPos.y < cw + 0.4 && isWater(camPos.x, camPos.z)) camPos.y = cw + 0.4; }
-  camera.position.lerp(camPos, moving ? Math.min(1, dt * 12) : 1);
+  // aircraft: straight onto the spot (no extra ease). The ease trailed both the plane's movement AND the camera
+  // circling round it in a turn by a frame-length-dependent gap = the "whole screen jerks at some angles" bug.
+  // The view is already smooth: yaw follow, camSmoothY and camFrac each ease on their own.
+  const airSnap = air && !window.__noCamCarry;
+  camera.position.lerp(camPos, moving && !airSnap ? Math.min(1, dt * 12) : 1);
   camera.lookAt(camTarget);
 }
