@@ -247,8 +247,67 @@ export function gassyJack(k) {
   for (const y of [0.55, 1.45]) k.tor(k.root, 0.6, 0.03, '#3a3a3a', 'bronze', 0, y, 0, Math.PI / 2);
   person(k, k.root, { y: 1.72, h: 1.8, c: '#5f5030', m: 'bronze', coat: 1, suit: 1, hat: 'bowler', beard: 1, moustache: 1, girth: 1.2, pose: 'stand', poseX: { shR: 0.3, elR: 0.6, armLz: 0.2, headYaw: -0.2 } });
 }
-// Charles Marega's Lions Gate lions (1939): concrete couchant lions after Landseer's Trafalgar Square lions, forepaws out
-export function gateLion(k) {
-  k.box(k.root, 2.4, 1.6, 4.6, '#a39b88', 'stone', 0, 0.8, 0); k.box(k.root, 2.6, 0.15, 4.8, '#b3ab98', 'stone', 0, 1.62, 0);
-  beast(k, k.root, { kind: 'lion', s: 1.75, y: 1.68, c: '#cfc8b8', m: 'stone', maneC: '#c4bca9', pose: 'lie', headUp: 0.25 });
+// Charles Marega's Lions Gate lions (1939), from photos (Wikimedia Commons "Lions on the Lions Gate Bridge"): grey
+// granite-aggregate cast concrete, art-deco couchant lions ~4 m long, ~2 m high, chest raised and head up looking straight
+// ahead, a "bib" mane of layered flat plates, big clawed forepaws hanging over the front of a stepped plinth. Each lies in
+// front of a tall fluted concrete pylon at the bridge's south end (a green lamp standard on top, its arm over the road),
+// facing SOUTH toward traffic coming from Stanley Park. Faces +z; the pylon is behind (-z). road = +1/-1: the road's side (x).
+export function gateLion(k, road = 1) {
+  const R0 = k.root, CON = '#6e6d68', CON2 = '#63625d', LION = '#76746c', LION2 = '#696760', D = '#45443f';
+  // foundation skirt (hides sloping ground), pylon with fluted faces, stepped cap and a dark lamp housing on top
+  k.box(R0, 3.1, 5.0, 7.3, CON2, 'stone', 0, -2.5, 0.95);
+  k.box(R0, 3.0, 0.7, 2.9, CON2, 'stone', 0, 0.35, -1.2);
+  k.box(R0, 2.6, 8.6, 2.4, CON, 'stone', 0, 4.9, -1.2);
+  for (let i = -2; i <= 2; i++) {   // vertical flutes on the front and both sides
+    k.box(R0, 0.22, 7.6, 0.12, CON2, 'stone', i * 0.42, 4.9, 0.02);
+    for (const sd of [1, -1]) k.box(R0, 0.12, 7.6, 0.22, CON2, 'stone', sd * 1.32, 4.9, -1.2 + i * 0.4);
+  }
+  for (const y of [2.4, 5.6]) k.box(R0, 2.66, 0.05, 2.46, D, 'stone', 0, y, -1.2);   // pour joints
+  k.box(R0, 2.9, 0.35, 2.7, CON, 'stone', 0, 9.35, -1.2); k.box(R0, 2.3, 0.35, 2.1, CON2, 'stone', 0, 9.7, -1.2);
+  k.cyl(R0, 0.55, 0.75, 0.55, '#3c3f3a', 'stone', 0, 10.15, -1.2, 0, 0, 0, 6);
+  // the green lamp standard: post up from the pylon, arm reaching out over the road, lamp head
+  const G = '#2f6b52';
+  k.cyl(R0, 0.11, 0.16, 3.2, G, 'paint', 0, 11.9, -1.2);
+  k.tube(R0, [[0, 13.1, -1.2], [road * 0.9, 13.6, -1.2], [road * 2.6, 13.5, -1.2], [road * 3.6, 13.25, -1.2]], 0.08, G, 'paint', 16, 6);
+  k.add(R0, U.hemi(), G, 'paint', road * 3.6, 13.0, -1.2, 0, 0, 0, 0.45, 0.4, 0.45);
+  k.sph(R0, 0.28, '#f3ead0', 'glow', road * 3.6, 12.95, -1.2, 1, 0.5, 1, 10);
+  // stepped plinth in front of the pylon
+  k.box(R0, 2.7, 1.0, 4.3, CON2, 'stone', 0, 0.5, 2.15);
+  k.box(R0, 2.5, 0.22, 4.15, CON, 'stone', 0, 1.11, 2.08);
+  k.box(R0, 2.3, 0.16, 3.95, CON, 'stone', 0, 1.3, 2.0);
+  const L = k.node(R0, 0, 1.38, 0.15);   // the lion, lying from the pylon face (z 0) forward
+  // haunches + body lying low behind, chest rising in front
+  for (const sd of [1, -1]) k.sph(L, 1, LION, 'stone', sd * 0.55, 0.52, 0.75, 0.42, 0.55, 0.78, 14);
+  k.sph(L, 1, LION, 'stone', 0, 0.55, 1.4, 0.72, 0.6, 1.25, 16);
+  k.sph(L, 1, LION, 'stone', 0, 0.95, 2.45, 0.68, 0.95, 0.62, 16);   // raised chest
+  // hind paws tucked forward along the flanks + a tail curled round the right side
+  for (const sd of [1, -1]) k.sph(L, 1, LION2, 'stone', sd * 0.82, 0.14, 1.45, 0.2, 0.15, 0.42, 10);
+  k.tube(L, [[-0.4, 0.15, 0.1], [-0.8, 0.12, 0.6], [-0.88, 0.1, 1.05], [-0.82, 0.14, 1.25]], 0.07, LION2, 'stone', 14, 6);
+  k.sph(L, 0.11, LION2, 'stone', -0.82, 0.16, 1.3);
+  // forelegs + big paws with claws over the plinth edge
+  for (const sd of [1, -1]) {
+    k.add(L, U.box(), LION, 'stone', sd * 0.46, 0.42, 3.1, -0.6, 0, 0, 0.36, 0.95, 0.42);
+    k.sph(L, 1, LION, 'stone', sd * 0.46, 0.16, 3.62, 0.27, 0.19, 0.36, 12);
+    for (let c = -1.5; c <= 1.5; c++) k.cone(L, 0.045, 0.22, LION2, 'stone', sd * 0.46 + c * 0.13, 0.02, 3.98, Math.PI * 0.8, 0, 0, 6);
+  }
+  // art-deco mane: a hood of flat layered pads framing the face, then a "bib" of overlapping flat plates down the chest
+  k.sph(L, 1, LION2, 'stone', 0, 2.05, 2.52, 0.74, 0.7, 0.36, 16);          // hood behind the head
+  k.sph(L, 1, LION, 'stone', 0, 2.08, 2.6, 0.64, 0.62, 0.3, 16);
+  for (let i = 0; i < 4; i++) {   // bib plates, each a flat pad a bit smaller and lower, alternating tone
+    const y = 1.62 - i * 0.26, w = 0.62 - i * 0.09;
+    k.sph(L, 1, i % 2 ? LION : LION2, 'stone', 0, y, 2.98 - i * 0.07, w, 0.24, 0.12, 12);
+    for (const sd of [1, -1]) k.sph(L, 1, i % 2 ? LION2 : LION, 'stone', sd * (w * 0.55 + 0.12), y + 0.1, 2.9 - i * 0.07, 0.3, 0.2, 0.1, 10);
+  }
+  // head: squarish skull, heavy brow, muzzle, nose, chin, round ears, eyes
+  const H = k.node(L, 0, 2.1, 2.72, -0.05, 0, 0);
+  k.sph(H, 1, LION, 'stone', 0, 0, 0, 0.46, 0.44, 0.4, 14);
+  k.sph(H, 1, LION2, 'stone', 0, 0.16, 0.27, 0.3, 0.07, 0.12, 10);              // brow ridge
+  k.sph(H, 1, LION, 'stone', 0, -0.12, 0.38, 0.27, 0.22, 0.24, 12);          // muzzle
+  k.box(H, 0.16, 0.12, 0.12, D, 'stone', 0, -0.04, 0.6);                     // nose
+  k.box(H, 0.3, 0.14, 0.2, LION2, 'stone', 0, -0.34, 0.42);                  // chin / open-mouth jaw
+  for (const sd of [1, -1]) {
+    k.sph(H, 1, LION, 'stone', sd * 0.19, -0.1, 0.48, 0.13, 0.12, 0.1, 8);    // whisker pads
+    k.sph(H, 0.065, '#3d3d40', 'stone', sd * 0.17, 0.06, 0.37, 1, 0.8, 0.6, 8);   // eyes
+    k.sph(H, 1, LION, 'stone', sd * 0.36, 0.36, -0.05, 0.13, 0.13, 0.07, 8);   // round ears
+  }
 }

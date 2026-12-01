@@ -13,7 +13,7 @@ import { setColliders, fromInstances } from './colliders.js';
 import { ui } from './ui.js';
 import { QE_FOUNTAIN } from './qepark.js';
 import { buildArt, kindName, famousFact } from './artworks.js';
-import { SPOTS } from './landmarks.js';
+import { SPOTS, builtArt } from './landmarks.js';
 
 const M = window.MAP;
 const FURN = M.furn || [], ART = M.art || [];
@@ -193,6 +193,7 @@ const LANDMARK_ART = { orca: 30, drop: 30, inukshuk: 30, laughter: 40, wetsuit: 
 function landmarkHere(a) {
   if (Math.hypot(a.x - QE_FOUNTAIN.x, a.z - QE_FOUNTAIN.z) < 10) return true;   // qepark.js builds the Dancing Waters
   for (const id in LANDMARK_ART) { const s = SPOTS[id]; if (s && Math.hypot(a.x - s.x, a.z - s.z) < LANDMARK_ART[id]) return true; }
+  for (const b of builtArt) if (Math.hypot(a.x - b.x, a.z - b.z) < b.r) return true;   // e.g. the Lions Gate lions
   return false;
 }
 // walk up to a piece and its story pops up by itself (once per piece per visit) — no button needed

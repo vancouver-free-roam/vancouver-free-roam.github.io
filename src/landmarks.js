@@ -1,8 +1,10 @@
 // Famous Vancouver landmarks and quirky local spots, placed at their real coordinates.
 import * as THREE from 'three';
 import { G, scene, camera, std, addMesh, toXZ, R, canvasTex, clamp } from './core.js';
-import { heightAt, isWater, lakes } from './terrain.js';
-import { buildings, bldGrid, surfaceY, NX, NZ, buildingAt } from './city.js';
+import { heightAt, isWater, lakes, groundY } from './terrain.js';
+import { buildings, bldGrid, surfaceY, NX, NZ, buildingAt, inRoadway } from './city.js';
+import { setColliders } from './colliders.js';
+import { ui } from './ui.js';
 import { makeHuman } from './people.js';
 import { Kit } from './artkit.js';
 import { girlInWetsuit, gassyJack, gateLion } from './artfamous.js';
@@ -11,6 +13,7 @@ const kitMesh = f => { const k = Kit(); f(k); return k.build(); };
 const M = window.MAP;
 export const SPOTS = {};          // id -> {x, z, y, name}
 export const animated = [];       // things that move every frame
+export const builtArt = [];       // OSM art points built here by hand ({x, z, r}): details.js doesn't draw a second copy
 const at = (lat, lon) => { const [x, z] = toXZ(lat, lon); return { x, z, y: heightAt(x, z) }; };
 function spot(id, name, lat, lon, extra = {}) { const p = at(lat, lon); if (ON_LAND.has(id)) Object.assign(p, landNear(p.x, p.z)); SPOTS[id] = { id, name, ...p, ...extra }; return SPOTS[id]; }
 // plaza pieces whose real spot the map's coastline puts just offshore: step onto the nearest dry ground
@@ -260,12 +263,36 @@ export function buildLandmarks() {
       const hg = new THREE.BufferGeometry(); hg.setAttribute('position', new THREE.Float32BufferAttribute(hangers, 3));
       scene.add(new THREE.LineSegments(hg, new THREE.LineBasicMaterial({ color: 0x55665c })));
       SPOTS.lionsgate = { id: 'lionsgate', name: 'Lions Gate Bridge', x: A.x + ux * len * 0.46, z: A.z + uz * len * 0.46, y: deck(0.46) };
-      // the two concrete lion statues guarding the Stanley Park (south) end of the bridge
-      const hw = Math.max(...lg.map(r => r.w)) / 2, stone = std('#cfc8b8', { roughness: 0.85 }), dark = std('#a39b88', { roughness: 0.9 });
+      // Charles Marega's two concrete lions (artfamous.js gateLion), checked against photos: each lies on a plinth in front of a
+      // tall fluted pylon at the bridge's south abutment, one on each side of the road just past the curb, both facing SOUTH
+      // (+u, away from the bridge) toward traffic arriving along the Stanley Park Causeway. OSM maps both lions (unnamed
+      // sculpture points by Charles Marega, ~14 m north of B): keep their spot along the road, but at least hw + 1.6 m out
+      // to the side (the west point lies ~1 m inside the drawn roadway). details.js skips them (builtArt).
+      const hw = Math.max(...lg.map(r => r.w)) / 2, cols = [];
+      const osm = (M.art || []).filter(a => a.t === 'sculpture' && !(a.n >= 0 && M.names[a.n]) && Math.hypot(a.x - B.x, a.z - B.z) < 30);
+      for (const a of osm) builtArt.push({ x: a.x, z: a.z, r: 6 });
       for (const s of [-1, 1]) {
-        const x = B.x + ux * 6 + px * s * (hw + 3.2), z = B.z + uz * 6 + pz * s * (hw + 3.2), y = surfaceY(x, z, 1e9), g = kitMesh(gateLion);   // Charles Marega's couchant lions (artfamous.js)
-        g.position.set(x, y, z); g.rotation.y = Math.atan2(ux, uz) + Math.PI; scene.add(g);   // facing the bridge
-      }    } }
+        const o = osm.find(a => Math.sign((a.x - B.x) * px + (a.z - B.z) * pz) === s);
+        const along = o ? (o.x - B.x) * ux + (o.z - B.z) * uz : -14, lat = Math.max(hw + 1.6, o ? Math.abs((o.x - B.x) * px + (o.z - B.z) * pz) : 0);
+        let d = lat;
+        const free = dd => { for (let t = -3.2; t <= 2.2; t += 0.7) for (let w = -1.4; w <= 1.4; w += 0.7) if (inRoadway(B.x + ux * (along + t) + px * (s * dd + w), B.z + uz * (along + t) + pz * (s * dd + w), 0.2)) return false; return true; };
+        while (!free(d) && d < hw + 6) d += 0.25;
+        const x = B.x + ux * (along - 2.0) + px * s * d, z = B.z + uz * (along - 2.0) + pz * s * d;   // group origin = pylon front face (lion body ~2 m south of it)
+        const cx = x - ux * 1.2, cz = z - uz * 1.2;                                                       // pylon centre
+        const yRoad = surfaceY(B.x + ux * along, B.z + uz * along, 1e9), y = Math.max(yRoad, groundY(x + ux * 2, z + uz * 2)) - 0.05;
+        const g = kitMesh(k => gateLion(k, s));               // local +x = -p, so the road (toward -s·p) is local +s·x
+        g.position.set(x, y, z); g.rotation.y = Math.atan2(ux, uz); scene.add(g);   // local +z -> +u = south
+        cols.push({ x: cx, z: cz, r: 1.75, top: y + 10.4 }, { x: x + ux * 1.4, z: z + uz * 1.4, r: 1.35, top: y + 3.6 }, { x: x + ux * 3.2, z: z + uz * 3.2, r: 1.35, top: y + 2.6 });
+      }
+      setColliders('gatelions', cols);
+      // surprise: walk up to a lion and you hear the stories hidden in them (real facts: coins under the paws, baby shoes inside)
+      const LF = ['🦁 Marega\'s lions (1939): the workmen hid silver coins under their paws, and a nickel under one tail.',
+        '🦁 The bridge engineer sealed a box of keepsakes inside one lion, including his own baby shoes. They\'re still in there.',
+        '🦁 Charles Marega died two months after these lions went up: they were his last work. Each body weighs 6.5 tonnes.'];
+      let lfI = 0, lfNear = false;
+      animated.push(() => { let n = false; for (const c of cols) if (Math.hypot(camera.position.x - c.x, camera.position.z - c.z) < 9) n = true;
+        if (n && !lfNear && ui.toast) ui.toast(LF[lfI++ % LF.length], 'Lions Gate Bridge', 6000); lfNear = n; });
+    } }
 
   // Dude Chilling Park (Guelph Park, Mount Pleasant) - the famous joke sign
   { const p = spot('dude', 'Dude Chilling Park', 49.2636, -123.0957); const g = new THREE.Group(), wood = std('#6b4a2b');
