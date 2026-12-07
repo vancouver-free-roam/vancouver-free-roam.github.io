@@ -20,6 +20,7 @@ import { snowFunPrompt } from './snowfun.js';
 import { slopesPrompt } from './slopes.js';
 import { activityPrompt } from './activities.js';
 import { qePrompt } from './qepark.js';
+import { communityPrompt } from './community.js';
 import { alpinePrompt } from './alpine.js';
 import { trailsPrompt } from './trails.js';
 import { minigamePrompt } from './minigames.js';
@@ -887,6 +888,8 @@ export const SECRETS = [
   ['grind', 'Grind Time', 'You grinded a rail or ledge at a skatepark.'],
   ['skatejam', 'Sponsored', 'You scored 4,000+ points in a 60-second Trick Jam at a skatepark.'],
   ['skategame', 'S.K.A.T.E. Champ', 'You beat a local skater at a game of S.K.A.T.E.'],
+  ['localhero', 'Local Hero', 'You read 5 community posts: events, meetups and workshops posted by real people.'],
+  ['sharedpost', 'Somebody Sent You', 'You opened a shared link to a community poster.'],
   ['photobomb', 'Photobomb!', 'You walked into a wedding photo shoot in the Quarry Garden. You are in their album forever.'],
   ['lawnbowls', 'Bowled Over', 'You beat a club member at lawn bowls.'],
   ['pingpong', 'Ping Pong Wizard', 'You won a game of park ping pong.'],
@@ -1107,6 +1110,7 @@ export function updateMissions(dt) {
   if (!prompt) prompt = alpinePrompt(player);   // Garibaldi / Joffre: day-use pass board, whiskeyjacks (alpine.js)
   if (!prompt) prompt = faunaPrompt(player);   // wildlife: make noise at a bear, watch an animal, eat ripe berries (fauna.js / flora.js)
   if (!prompt) prompt = minigamePrompt(player);   // before shops: the pub chalkboards sit right outside pubs that sell pints
+  if (!prompt) prompt = communityPrompt(player);   // community board + posters
   if (!prompt) prompt = qePrompt(player);   // Queen Elizabeth Park coin binoculars
   if (!prompt) prompt = activityPrompt(player);   // sports courts/fields too: a café 14 m away used to hide "play tennis"
   if (!prompt) prompt = shopPrompt(player);

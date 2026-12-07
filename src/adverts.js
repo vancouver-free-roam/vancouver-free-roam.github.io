@@ -10,6 +10,7 @@ import { isWater, groundY } from './terrain.js';
 import { roadGrid, NX, NZ, walkY, buildingAt, nearBuildings, nearestRoad, bldGrid } from './city.js';
 import { transitStops } from './transit.js';
 import { _colliderGrids, setColliders } from './colliders.js';
+import { APPROVED_ADS } from './posts.js';
 
 const M = window.MAP;
 // [brand, tagline, small print, background, text colour, accent, icon]
@@ -38,7 +39,26 @@ const ADS = [
   ['Pacific Rain Gear', 'You don\'t need an umbrella.', 'You need a lifestyle.', '#006064', '#ffffff', '#ffeb3b', '🧥'],
   ['Grouse Grind', '2,830 stairs pretending to be a trail.', 'Bragging rights included', '#33691e', '#ffffff', '#dce775', '🥾'],
   ['Oat Milk Council', 'Cows are tired. Ask for oat.', '+$0.85', '#f5f0e1', '#4e342e', '#8d6e63', '🥛'],
+  ['Wet Coast Umbrellas', 'Lasts the whole walk to the bus stop.', 'Warranty void if windy', '#1565c0', '#ffffff', '#90caf9', '☂️'],
+  ['Raccoon Removal Co.', 'We remove raccoons. They come back. So do we.', 'Monthly subscription', '#424242', '#ffffff', '#bdbdbd', '🦝'],
+  ['Seawall Lycra Club', 'Go 50 km/h in a 15 zone.', 'Bell sold separately', '#ad1457', '#ffffff', '#f8bbd0', '🚴'],
+  ['Parking Inspector Gadget', 'We found your car before you did.', 'Tickets from $70. Smile!', '#fbc02d', '#212121', '#000000', '🅿️'],
+  ['Sunny Day Alert System', 'It is sunny. Everyone panic to Kits Beach.', 'Next alert: in 6 months', '#ff8f00', '#ffffff', '#fff59d', '☀️'],
+  ['Basement Suites R Us', 'Ceiling height: technically legal.', 'Hobbits welcome', '#5d4037', '#ffffff', '#d7ccc8', '🕳️'],
+  ['Patagucci', 'The vest that says: I work in tech.', 'Fleece-lined confidence', '#263238', '#ffffff', '#80cbc4', '🦺'],
+  ['Blue Line Bus Club', 'The 99 B-Line: standing room only, forever.', 'Bring a good book. Or a tent.', '#1a237e', '#ffffff', '#ffab40', '🚌'],
+  ['Avalanche Canada', 'Know before you go.', 'Seriously. Check the forecast.', '#e65100', '#ffffff', '#ffffff', '🏔️'],
+  ['Fog Horn Radio', 'BEEEEEEEEP. And now, the weather.', 'Lions Gate · 24/7', '#546e7a', '#ffffff', '#cfd8dc', '📻'],
+  ['Gentrify & Sons', 'Your favourite dive bar, but $19 cocktails.', 'Now open on the Drive', '#4e342e', '#ffd180', '#ffab40', '🍸'],
+  ['Salmon Express', 'Upstream delivery, guaranteed.', 'Bears may sample your order', '#c62828', '#ffffff', '#ffcc80', '🐟'],
+  ['Mount Pleasant Kombucha', 'Tastes like a sock. Feels like wellness.', 'Now in Rain flavour', '#558b2f', '#ffffff', '#dcedc8', '🧉'],
+  ['Crow Watch', 'Kevin the crow is watching you eat fries.', 'Protect your snacks', '#111111', '#ffffff', '#ffeb3b', '🐦‍⬛'],
+  ['Bike Lane Debate Club', 'Meets every Tuesday. Never agrees.', 'Bring opinions. Leave angry.', '#2e7d32', '#ffffff', '#ffeb3b', '🗣️'],
+  ['YVR Lost Luggage Sale', "Somebody else's vacation. Half price.", 'Sea Island · while it lasts', '#00838f', '#ffffff', '#b2ebf2', '🧳'],
 ];
+// your own ads (phone → 📢 My ads): up to 8, saved in this browser, drawn into the last 8 cells of each atlas
+const MY_KEY = 'vfr-myads-v1', MY_MAX = 8, MY0 = 40;
+export let myAds = (() => { try { return JSON.parse(localStorage.getItem(MY_KEY) || '[]').slice(0, MY_MAX); } catch (e) { return []; } })();
 const POSTERS = [['LOST CAT', 'Answers to "Mr. Biscuits". Does not answer.', '#ffffff'], ['ROOMMATE WANTED', 'Closet available. $1,400. Utilities extra.', '#fff59d'], ['LIVE TONIGHT', 'THE SOGGY BOTTOMS + Wet Socks', '#f48fb1'], ['YOGA IN THE RAIN', 'Every Sunday, Kits Beach. Bring a towel.', '#b3e5fc'],
   ['HAVE YOU SEEN THIS GOOSE?', 'He stole my sandwich. Reward: $5', '#ffffff'], ['GUITAR LESSONS', 'I know Wonderwall. Tear a tab →', '#c5e1a5'], ['FREE COUCH', 'In the lane. It\'s still there. Please.', '#ffe0b2'], ['SAVE THE BLACKBERRIES', 'Community picking day Sat 10am', '#d1c4e9'],
   ['MISSING: MY UMBRELLA', 'Last seen flying over Robson St', '#ffffff'], ['BOOK CLUB', 'We read 2 pages and drink wine', '#ffccbc'], ['DOG WALKER', 'Reliable. Loves dogs. Fears geese.', '#dcedc8'], ['GARAGE SALE', 'Everything must go. Even Gary.', '#fff59d'],
@@ -48,7 +68,7 @@ const POSTERS = [['LOST CAT', 'Answers to "Mr. Biscuits". Does not answer.', '#f
 function wrap(c, text, x, y, maxW, lh) { const words = text.split(' '); let line = ''; for (const w of words) { const t = line ? line + ' ' + w : w; if (c.measureText(t).width > maxW && line) { c.fillText(line, x, y); y += lh; line = w; } else line = t; } if (line) c.fillText(line, x, y); return y; }
 function fit(c, text, maxW, size, weight = '900', font = '"Arial Black", Arial, sans-serif') { let s = size; c.font = `${weight} ${s}px ${font}`; while (c.measureText(text).width > maxW && s > 14) { s -= 2; c.font = `${weight} ${s}px ${font}`; } return s; }
 // landscape: 4 x 8 cells of 512 x 256 (billboards, screens)
-const landTex = canvasTex(2048, 2048, (c) => {
+const landTex = canvasTex(2048, 3072, (c) => {
   ADS.forEach((a, i) => {
     const x = (i % 4) * 512, y = Math.floor(i / 4) * 256; c.save(); c.translate(x, y); c.beginPath(); c.rect(0, 0, 512, 256); c.clip();
     c.fillStyle = a[3]; c.fillRect(0, 0, 512, 256); c.fillStyle = a[5]; c.globalAlpha = 0.25; c.beginPath(); c.arc(430, 40, 150, 0, 6.29); c.fill(); c.globalAlpha = 1;
@@ -58,7 +78,7 @@ const landTex = canvasTex(2048, 2048, (c) => {
   });
 }, false);
 // portrait: 8 x 4 cells of 256 x 512 (bus-stop and sidewalk panels)
-const portTex = canvasTex(2048, 2048, (c) => {
+const portTex = canvasTex(2048, 3072, (c) => {
   ADS.forEach((a, i) => {
     const x = (i % 8) * 256, y = Math.floor(i / 8) * 512; c.save(); c.translate(x, y); c.beginPath(); c.rect(0, 0, 256, 512); c.clip();
     const g = c.createLinearGradient(0, 0, 0, 512); g.addColorStop(0, a[3]); g.addColorStop(1, '#00000066'); c.fillStyle = a[3]; c.fillRect(0, 0, 256, 512); c.fillStyle = g; c.fillRect(0, 0, 256, 512);
@@ -100,8 +120,83 @@ class Quads {
     this.mesh = new THREE.Mesh(g, this.mat); this.mesh.frustumCulled = false; this.mesh.receiveShadow = true; scene.add(this.mesh);
   }
 }
-const land = i => { i = i % ADS.length; const c = i % 4, r = Math.floor(i / 4); return [c / 4, 1 - (r + 1) / 8, (c + 1) / 4, 1 - r / 8]; };
-const port = i => { i = i % ADS.length; const c = i % 8, r = Math.floor(i / 8); return [c / 8, 1 - (r + 1) / 4, (c + 1) / 8, 1 - r / 4]; };
+// which atlas cell an ad number uses: the built-in ads, plus each of your own ads 6 times over (so you actually see them)
+let pool = []; function makePool() { pool = ADS.map((_, i) => i); myAds.forEach((a, k) => { for (let n = 0; n < 6; n++) pool.push(MY0 + k); }); }
+makePool();
+
+// ---------- the 8 extra slots: ads the admin approved for everyone (posts.js APPROVED_ADS) first, then this player's private previews ----------
+// An ad is { brand, tagline, small, bg, fg, accent, icon } (drawn like the built-in ones) or { img: url or data: URL } (cover-cropped).
+const slotAds = () => [...(APPROVED_ADS || []), ...myAds].slice(0, MY_MAX);
+function drawTextAd(c, a, W, H, portrait) {
+  const bg = a.bg || '#1d3557', fg = a.fg || '#ffffff', ac = a.accent || '#ffd166';
+  c.fillStyle = bg; c.fillRect(0, 0, W, H); c.fillStyle = ac; c.globalAlpha = 0.25; c.beginPath(); c.arc(W * 0.84, H * 0.15, W * 0.3, 0, 6.29); c.fill(); c.globalAlpha = 1;
+  if (portrait) {
+    c.font = '120px "Segoe UI Emoji", "Apple Color Emoji", sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(a.icon || '📣', W / 2, 130);
+    c.fillStyle = fg; c.textBaseline = 'alphabetic'; fit(c, a.brand || '', W - 26, 34); c.fillText(a.brand || '', W / 2, 270); c.font = '600 22px Arial, sans-serif'; const yy = wrap(c, a.tagline || '', W / 2, 315, W - 36, 27);
+    c.font = 'italic 17px Arial, sans-serif'; wrap(c, a.small || '', W / 2, yy + 30, W - 36, 20); c.fillStyle = ac; c.fillRect(20, H - 24, W - 40, 6);
+  } else {
+    c.fillRect(0, H - 18, W, 18); c.font = '96px "Segoe UI Emoji", "Apple Color Emoji", sans-serif'; c.textBaseline = 'middle'; c.textAlign = 'left'; c.fillText(a.icon || '📣', 18, H / 2);
+    c.fillStyle = fg; c.textBaseline = 'alphabetic'; fit(c, a.brand || '', 360, 46); c.fillText(a.brand || '', 138, 70);
+    c.font = '600 28px Arial, sans-serif'; const yy = wrap(c, a.tagline || '', 138, 120, 360, 32); c.font = 'italic 20px Arial, sans-serif'; c.globalAlpha = 0.85; wrap(c, a.small || '', 138, yy + 34, 360, 22); c.globalAlpha = 1;
+  }
+}
+function drawSlot(k, a) {
+  const cells = [[landTex, (MY0 + k) % 4 * 512, Math.floor((MY0 + k) / 4) * 256, 512, 256, false], [portTex, (MY0 + k) % 8 * 256, Math.floor((MY0 + k) / 8) * 512, 256, 512, true]];
+  for (const [tex, x, y, W, H, portrait] of cells) {
+    const c = tex.image.getContext('2d'); c.save(); c.translate(x, y); c.beginPath(); c.rect(0, 0, W, H); c.clip(); c.clearRect(0, 0, W, H);
+    if (a.img) { c.fillStyle = '#222'; c.fillRect(0, 0, W, H); const im = new Image(); im.onload = () => { const c2 = tex.image.getContext('2d'); c2.save(); c2.translate(x, y); c2.beginPath(); c2.rect(0, 0, W, H); c2.clip(); const s = Math.max(W / im.width, H / im.height); c2.drawImage(im, (W - im.width * s) / 2, (H - im.height * s) / 2, im.width * s, im.height * s); c2.restore(); tex.needsUpdate = true; }; im.src = a.img; }
+    else drawTextAd(c, a, W, H, portrait);
+    c.restore(); tex.needsUpdate = true;
+  }
+}
+function refreshSlots() {
+  const list = slotAds(), nAppr = (APPROVED_ADS || []).length;
+  list.forEach((a, k) => drawSlot(k, a));
+  pool = ADS.map((_, i) => i); list.forEach((a, k) => { for (let n = 0; n < (k < nAppr ? 2 : 6); n++) pool.push(MY0 + k); });
+  built = false;
+}
+export function saveMyAds(list) { const keep = myAds; myAds = list.slice(0, MY_MAX); try { localStorage.setItem(MY_KEY, JSON.stringify(myAds)); } catch (e) { myAds = keep; return false; } refreshSlots(); return true; }
+
+// ---------- phone tab: 📢 My ads (a private preview studio: only YOU see these, on your own screen) ----------
+try { const t = document.querySelector('#phone .tabs'); if (t && !t.querySelector('[data-tab="ads"]')) { const b = document.createElement('button'); b.dataset.tab = 'ads'; b.textContent = '📢 My ads'; t.appendChild(b); } } catch (e) { }
+const escH = s => String(s ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+export function adsTab(body) {
+  const room = MY_MAX - (APPROVED_ADS || []).length;
+  body.innerHTML = `<p><b>Your private ad preview.</b> Ads you make here show on billboards, LED screens and bus-stop panels <b>on your screen only</b>. Nobody else sees them. Ads in everyone's game are approved by the game's admin.</p>
+    <p>${myAds.length}/${room} slots used.</p>
+    <div>${myAds.map((a, i) => `<div class="egg">${a.img ? '🖼️ Picture ad' : escH((a.icon || '') + ' ' + (a.brand || ''))} <button data-del="${i}">Delete</button></div>`).join('') || '<p style="opacity:.7">No ads yet.</p>'}</div>
+    <h4>Make a text ad (looks like the game's own)</h4>
+    <p><input id="ad-brand" maxlength="30" placeholder="Brand (e.g. Dav's Donuts)" style="width:100%"> <input id="ad-tag" maxlength="60" placeholder="Slogan" style="width:100%"> <input id="ad-small" maxlength="50" placeholder="Small print" style="width:100%">
+    Background <input id="ad-bg" type="color" value="#1d3557"> Text <input id="ad-fg" type="color" value="#ffffff"> Emoji <input id="ad-icon" maxlength="4" value="🍩" style="width:3em"></p>
+    <p><button id="ad-addtext">➕ Add text ad</button></p>
+    <h4>…or upload a picture</h4>
+    <p style="opacity:.8">Best size: 1024 × 512 (wide, 2:1). It's cropped to fit; the tall bus-stop panels show the middle part.</p>
+    <p><input id="ad-file" type="file" accept="image/*"></p>
+    <p id="ad-msg" style="opacity:.85"></p>`;
+  const msg = t => { const m = body.querySelector('#ad-msg'); if (m) m.textContent = t; };
+  const full = () => myAds.length >= room;
+  body.querySelectorAll('[data-del]').forEach(b => b.onclick = () => { const l = myAds.slice(); l.splice(+b.dataset.del, 1); saveMyAds(l); adsTab(body); });
+  body.querySelector('#ad-addtext').onclick = () => {
+    if (full()) return msg('All slots used: delete one first.');
+    const v = id => body.querySelector(id).value.trim(); if (!v('#ad-brand')) return msg('Give it a brand name.');
+    saveMyAds([...myAds, { brand: v('#ad-brand'), tagline: v('#ad-tag'), small: v('#ad-small'), bg: v('#ad-bg'), fg: v('#ad-fg'), accent: '#ffd166', icon: v('#ad-icon') || '📣' }]); adsTab(body);
+    msg('Added! Walk or drive around: it shows on billboards, LED screens and bus-stop panels near you.');
+  };
+  body.querySelector('#ad-file').onchange = e => {
+    const f = e.target.files?.[0]; if (!f) return; if (full()) return msg('All slots used: delete one first.');
+    const im = new Image(); im.onload = () => {   // shrink to 1024 × 512 so it fits in browser storage
+      const cv = document.createElement('canvas'); cv.width = 1024; cv.height = 512; const c = cv.getContext('2d'), s = Math.max(1024 / im.width, 512 / im.height);
+      c.drawImage(im, (1024 - im.width * s) / 2, (512 - im.height * s) / 2, im.width * s, im.height * s); URL.revokeObjectURL(im.src);
+      if (!saveMyAds([...myAds, { img: cv.toDataURL('image/jpeg', 0.82) }])) return msg('Your browser storage is full: delete an ad first.');
+      adsTab(body); msg('Uploaded! Look for it on billboards and screens near you.');
+    };
+    im.onerror = () => msg("That file isn't a picture the browser can open. Try a PNG or JPG.");
+    im.src = URL.createObjectURL(f);
+  };
+}
+
+const land = i => { const c0 = pool[((i % pool.length) + pool.length) % pool.length]; const c = c0 % 4, r = Math.floor(c0 / 4); return [c / 4, 1 - (r + 1) / 12, (c + 1) / 4, 1 - r / 12]; };
+const port = i => { const c0 = pool[((i % pool.length) + pool.length) % pool.length]; const c = c0 % 8, r = Math.floor(c0 / 8); return [c / 8, 1 - (r + 1) / 6, (c + 1) / 8, 1 - r / 6]; };
 const post = i => { i = i % POSTERS.length; const c = i % 8, r = Math.floor(i / 8); return [c / 8, 1 - (r + 1) / 2, (c + 1) / 8, 1 - r / 2]; };
 const boards = new Quads(boardMat), screens = new Quads(screenMat), panels = new Quads(panelMat), posters = new Quads(posterMat);
 
@@ -148,7 +243,7 @@ function rebuild(px, pz) {
       for (const k of [-0.5, 0, 0.5]) if (ok && buildingAt(x + nz * w * k, z - nx * w * k)) ok = false;
       if (!ok) continue; seen.add(cell);
       const gy = Math.min(groundY(x + nz * w * 0.3, z - nx * w * 0.3), groundY(x - nz * w * 0.3, z - -nx * w * 0.3), groundY(x, z));
-      billboard(x, gy, z, nx, nz, w, h, gy + 6 + h / 2, Math.floor(H(x * 3, z) * ADS.length));
+      billboard(x, gy, z, nx, nz, w, h, gy + 6 + h / 2, Math.floor(H(x * 3, z) * 9973));
       coll.push({ x: x - nx * 0.5, z: z - nz * 0.5, r: 0.5, top: gy + 6 });
     }
   }
@@ -159,7 +254,7 @@ function rebuild(px, pz) {
       const nr = nearestRoad(b.x, b.z, 60, q => q.t <= 4); if (nr) {
         const ex = NX(nr.e.a) + (NX(nr.e.b) - NX(nr.e.a)) * nr.t, ez = NZ(nr.e.a) + (NZ(nr.e.b) - NZ(nr.e.a)) * nr.t, L = Math.hypot(ex - b.x, ez - b.z) || 1, nx = (ex - b.x) / L, nz = (ez - b.z) / L;
         const w = Math.min(10, Math.sqrt(b.area) * 0.7), h = w * 0.4;
-        if (w > 5 && buildingAt(b.x + nz * w / 2, b.z - nx * w / 2) === b && buildingAt(b.x - nz * w / 2, b.z + nx * w / 2) === b) billboard(b.x, b.top, b.z, nx, nz, w, h, b.top + 1.6 + h / 2, Math.floor(hb * 9999) % ADS.length);
+        if (w > 5 && buildingAt(b.x + nz * w / 2, b.z - nx * w / 2) === b && buildingAt(b.x - nz * w / 2, b.z + nx * w / 2) === b) billboard(b.x, b.top, b.z, nx, nz, w, h, b.top + 1.6 + h / 2, Math.floor(hb * 9999));
       }
     }
     if (downtown(b.x, b.z) && hgt > 14 && hb > 0.86 && d < 450) {
@@ -209,7 +304,7 @@ function rebuild(px, pz) {
 
 // ---------- per frame ----------
 let flipT = 0;
-export function initAdverts() { initFrames(); }
+export function initAdverts() { initFrames(); refreshSlots(); }
 export function updateAdverts(dt, pl) {
   if (!pl.char) return;
   if (Math.hypot(pl.x - cx, pl.z - cz) > 150 || !built) { cx = pl.x; cz = pl.z; built = true; rebuild(pl.x, pl.z); }

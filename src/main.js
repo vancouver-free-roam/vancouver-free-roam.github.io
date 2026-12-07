@@ -27,6 +27,7 @@ import { updateSocial } from './social.js';
 import { initStorefronts, updateStorefronts } from './storefronts.js';
 import { initDetails, updateDetails, artCamera } from './details.js';
 import { initQEPark, updateQEPark, qeCamera } from './qepark.js';
+import { initCommunity, updateCommunity, communityMarkers } from './community.js';
 import { initAlpine, updateAlpine } from './alpine.js';
 import { updateSkyEvents } from './skyevents.js';
 import { initSkyline, updateSkyline } from './skyline.js';
@@ -56,7 +57,7 @@ import { updateBreakables } from './breakables.js';
 import { initCityLife, updateCityLife } from './citylife.js';
 import { initGarage, updateGarage } from './garage.js';
 import { initCityEvents, updateCityEvents, lifeTalkers } from './cityevents.js';
-import { initAdverts, updateAdverts } from './adverts.js';
+import { initAdverts, updateAdverts, adsTab } from './adverts.js';
 import { initPaint, updatePaint } from './paint.js';
 import { renderWorld, updateCumulus } from './post.js';
 import { initRamps, rampMarkers, setDiscover } from './moves.js';
@@ -84,7 +85,7 @@ async function load() {
   await progress('Building 38,000 real buildings and 32,000 streets… (this takes a moment)', 0.3);
   initCity((m, f) => { steps.push([m, f]); });
   await progress('Building landmarks…', 0.82);
-  buildLandmarks(); initSkyline(); initBeaches(); initDistricts(); initLifts(); initPeople(); initAnimals(); placeFixedVehicles(); buildAirport(); initTransit(); initShops(); initStorefronts(); initDetails(); initQEPark(); initSnowFun(player); initPistes(); initTrails(player); initSlopes(player); initSkiers(); initStreetLife(); initBeachLife(); initActivities(player); initMinigames(player); initIsland(); initShips(); initBoats(); initAirTraffic(); initRichmond(); initDtes(); initRamps(); setDiscover(discoverSecret); initSeasons(); initWeather(); initCityLife(player, discoverSecret); initGarage(player, discoverSecret); initPaint(player, discoverSecret); initCityEvents(discoverSecret); initAdverts(); initGuns(player); initAlpine(player);
+  buildLandmarks(); initSkyline(); initBeaches(); initDistricts(); initLifts(); initPeople(); initAnimals(); placeFixedVehicles(); buildAirport(); initTransit(); initShops(); initStorefronts(); initDetails(); initQEPark(); initCommunity(player); initSnowFun(player); initPistes(); initTrails(player); initSlopes(player); initSkiers(); initStreetLife(); initBeachLife(); initActivities(player); initMinigames(player); initIsland(); initShips(); initBoats(); initAirTraffic(); initRichmond(); initDtes(); initRamps(); setDiscover(discoverSecret); initSeasons(); initWeather(); initCityLife(player, discoverSecret); initGarage(player, discoverSecret); initPaint(player, discoverSecret); initCityEvents(discoverSecret); initAdverts(); initGuns(player); initAlpine(player);
   await progress('Drawing the maps…', 0.9);
   buildMaps();
   await progress('Ready!', 1);
@@ -218,6 +219,8 @@ function openPhone(tab = phoneTab) {
     body.querySelectorAll('[data-ride]').forEach(b => b.onclick = () => { exitHome(); if (player.vehicle) player.exitVehicle(true); if (callRide(b.dataset.ride)) { closePhone(); ui.toast('🔑 Your ride is here', 'Press F to get in.', 2500); } });
     body.querySelectorAll('[data-home]').forEach(b => b.onclick = () => { if (activeMission()) { ui.toast('Finish your mission first'); return; } exitHome(); goHome(b.dataset.home); prebuildChunksNear(player.x, player.z); closePhone(); enterHome(b.dataset.home); });
     body.querySelectorAll('[data-wear]').forEach(b => b.onclick = () => { wear(b.dataset.wear); openPhone('wallet'); });
+  } else if (tab === 'ads') {   // private ad preview studio (adverts.js)
+    adsTab(body);
   } else if (tab === 'nature') {   // the wildlife & plant field guide (journal.js)
     const draw = f => { body.innerHTML = journalHtml(f); body.querySelectorAll('[data-jr]').forEach(b => b.onclick = () => draw(b.dataset.jr)); }; draw('fauna');
   } else if (tab === 'eggs') {
@@ -342,7 +345,7 @@ function loop(now, manual) {
   __mark('updateNightLights(play');
     updateStorefronts(player);
   __mark('updateStorefronts(play');
-    updateDetails(player); updateQEPark(dt, player); updateSkyline(dt, player); updateTreeSeason(dt, player); updateBeaches(dt, player); updateDistricts(dt, player); updateAlpine(dt);
+    updateDetails(player); updateQEPark(dt, player); updateCommunity(dt, player); updateSkyline(dt, player); updateTreeSeason(dt, player); updateBeaches(dt, player); updateDistricts(dt, player); updateAlpine(dt);
   __mark('updateDetails(player);');
     updateSnowFun(dt, player); updateSlopes(dt, player); updatePistes(dt, player); updateTrails(dt, player); updateWaterfront(dt, player); updateSkiers(dt, player); updateStreetLife(player.x, player.z); updateBeachLife(dt, player); updateActivities(dt, player); updateMinigames(dt, player); updateHouseDetail(player.x, player.z);
   __mark('updateSnowFun(dt, play');
@@ -383,7 +386,7 @@ function loop(now, manual) {
   __mark('updateBubbles(animals.');
   updateHud(player, placeName());
   __mark('updateHud(player, plac');
-  drawMinimap(player, missionMarkers().concat(shopMarkers(), gunMarkers(), minigameMarkers(), golfMarkers(), charterMarkers(), snowMarkers(), ...slopeMarkers(), dtesMarkers(), rampMarkers().filter(r => Math.hypot(r.x - player.x, r.z - player.z) < 900), transitStops().map(s => ({ x: s.x, z: s.z, icon: s.kind === 'boat' ? '⛴️' : s.kind === 'bus' ? '🚌' : '🚆' })), vehicles.filter(v => v.keep && !v.driver && ['heli', 'seaplane', 'jetski', 'kayak', 'sailboat', 'speedboat', 'yacht'].includes(v.type)).map(v => ({ x: v.x, z: v.z, icon: { heli: '🚁', seaplane: '🛩️', kayak: '🛶', sailboat: '⛵', yacht: '🛥️' }[v.type] || '🚤' }))));
+  drawMinimap(player, missionMarkers().concat(communityMarkers(), shopMarkers(), gunMarkers(), minigameMarkers(), golfMarkers(), charterMarkers(), snowMarkers(), ...slopeMarkers(), dtesMarkers(), rampMarkers().filter(r => Math.hypot(r.x - player.x, r.z - player.z) < 900), transitStops().map(s => ({ x: s.x, z: s.z, icon: s.kind === 'boat' ? '⛴️' : s.kind === 'bus' ? '🚌' : '🚆' })), vehicles.filter(v => v.keep && !v.driver && ['heli', 'seaplane', 'jetski', 'kayak', 'sailboat', 'speedboat', 'yacht'].includes(v.type)).map(v => ({ x: v.x, z: v.z, icon: { heli: '🚁', seaplane: '🛩️', kayak: '🛶', sailboat: '⛵', yacht: '🛥️' }[v.type] || '🚤' }))));
   __mark('drawMinimap(player, mi');
   window.__camHold?.();   // test hook: a still camera for screenshots
   G.camHigh = camera.position.y - heightAt(camera.position.x, camera.position.z);
