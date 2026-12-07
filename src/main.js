@@ -1,5 +1,6 @@
 // Vancouver Free Roam: loading, character select, phone, and the main game loop.
 import * as THREE from 'three';
+import { yieldNow } from './core.js';
 import { G, renderer, scene, camera, updateSky, endFrameInput, tapped, key, clamp, lockMouse, toXZ, pick, updateFarCull, hemi, biasDecals } from './core.js';
 let decalT = 0;   // anti-flicker sweep for decal materials (see core.js depthBias)
 import { initTerrain, heightAt, cullTreeChunks, updateWater, CITY, isWater, updateChunks, prebuildChunksNear } from './terrain.js';
@@ -27,9 +28,10 @@ import { updateSocial } from './social.js';
 import { initStorefronts, updateStorefronts } from './storefronts.js';
 import { initDetails, updateDetails, artCamera } from './details.js';
 import { initQEPark, updateQEPark, qeCamera } from './qepark.js';
-import { initCommunity, updateCommunity, communityMarkers } from './community.js';
+import { initVanDusen, updateVanDusen } from './vandusen.js';
 import { initAlpine, updateAlpine } from './alpine.js';
 import { updateSkyEvents } from './skyevents.js';
+import { initCommunity, updateCommunity, communityMarkers } from './community.js';
 import { initSkyline, updateSkyline } from './skyline.js';
 import { updateTreeSeason } from './treeseason.js';
 import { initBeaches, updateBeaches } from './beaches.js';
@@ -59,38 +61,73 @@ import { initGarage, updateGarage } from './garage.js';
 import { initCityEvents, updateCityEvents, lifeTalkers } from './cityevents.js';
 import { initAdverts, updateAdverts, adsTab } from './adverts.js';
 import { initPaint, updatePaint } from './paint.js';
-import { renderWorld, updateCumulus } from './post.js';
+import { renderWorld, updateCumulus, warmTarget } from './post.js';
 import { initRamps, rampMarkers, setDiscover } from './moves.js';
 import { discover as discoverSecret } from './missions.js';
 import { initGuns, updateGuns, gunCamera, gunMarkers, gunsLoad } from './guns.js';
+import { storyCamera, storySave, storyLoad } from './story.js';
 import { copTalkers } from './police.js';
+import { initDrones, updateDrones, droneCamera, droneMarkers, launch as launchDrone, DRONES } from './drones.js';
 import { initIsland, updateIsland, onIsland } from './island.js';
 import { isInside, enterHome, exitHome, updateInterior, renderInterior, homeName } from './interiors.js';
 import { initShops, shopMarkers, shopSave, shopLoad, OWN, OUTFITS, RIDES, PROPS, rentPerDay, callRide, goHome, wear, startGig, cancelGig, gigActive, gigText } from './shops.js';
 
 const $ = id => document.getElementById(id);
-const frame = () => new Promise(r => setTimeout(r, 20));
-window.__phases = []; let __pt = performance.now();
-async function progress(msg, f) { const now = performance.now(); window.__phases.push([msg.slice(0, 40), Math.round(now - __pt)]); __pt = now; $('loadmsg').textContent = msg; $('loadbar').style.width = Math.round(f * 100) + '%'; await frame(); }
+// Loading is split into many small steps. Between steps we hand control back to the browser (yieldNow), so the page
+// repaints the progress bar and never looks frozen ('Page unresponsive') on slower computers. Each step's time and the
+// JS memory after it are kept in window.__phases ([name, ms, MB]) for testing.
+window.__phases = []; let __pt = performance.now(), __step = 'start';
+const heapMB = () => performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1e6) : 0;
+async function progress(msg, f, id) {
+  if (window.__gcEachStep && window.gc) window.gc();   // testing only (tools/loadcheck.mjs --gc): live memory after each step
+  const now = performance.now(); window.__phases.push([__step, Math.round(now - __pt), heapMB(), Math.round(now)]); __pt = now; __step = id || msg.slice(0, 40);
+  if (msg) $('loadmsg').textContent = msg; if (f != null) $('loadbar').style.width = Math.round(20 + f * 80) + '%';
+  await yieldNow();
+  __pt = performance.now();
+}
 
 // ---------- loading ----------
 const TIPS = ['Tip: press Tab for your phone: missions, map, travel, world settings and help.', 'Tip: press F to get into ANY vehicle: bikes, cars, jet skis, helicopters, planes…', 'Tip: gold beams are your story missions, teal beams are side jobs.', 'Tip: on snow, press K for skis or B for a snowboard.', 'Tip: SkyTrain stations (🚆) take you all the way to the airport.', 'Tip: press U for an umbrella. You live in Vancouver now.', 'Tip: hold Shift on a bike, board or scooter to push harder. Hold Space and let go to jump.', 'Tip: in planes and helicopters, Space goes up, X goes down and Shift gives extra power.', 'Tip: your game saves automatically. Pick "Continue" next time.', 'Tip: broke? Open your phone\'s Wallet tab and do a food delivery gig.', 'Tip: buy property at Re/Maxed-Out Realty in Yaletown and collect rent every game day.'];
 async function load() {
-  $('tip').textContent = TIPS[Math.floor(Math.random() * TIPS.length)];
+  $('tip').textContent = $('loadmsg').dataset.warn || TIPS[Math.floor(Math.random() * TIPS.length)];   // the online loader may leave a warning for slow/small computers
   loadSettings();
-  const steps = [];
-  const p = (m, f) => steps.push([m, f]);
-  await progress('Reading the real elevation of Vancouver…', 0.03);
-  initTerrain(p);
-  await progress('Building 38,000 real buildings and 32,000 streets… (this takes a moment)', 0.3);
-  initCity((m, f) => { steps.push([m, f]); });
-  await progress('Building landmarks…', 0.82);
-  buildLandmarks(); initSkyline(); initBeaches(); initDistricts(); initLifts(); initPeople(); initAnimals(); placeFixedVehicles(); buildAirport(); initTransit(); initShops(); initStorefronts(); initDetails(); initQEPark(); initCommunity(player); initSnowFun(player); initPistes(); initTrails(player); initSlopes(player); initSkiers(); initStreetLife(); initBeachLife(); initActivities(player); initMinigames(player); initIsland(); initShips(); initBoats(); initAirTraffic(); initRichmond(); initDtes(); initRamps(); setDiscover(discoverSecret); initSeasons(); initWeather(); initCityLife(player, discoverSecret); initGarage(player, discoverSecret); initPaint(player, discoverSecret); initCityEvents(discoverSecret); initAdverts(); initGuns(player); initAlpine(player);
-  await progress('Drawing the maps…', 0.9);
-  buildMaps();
-  await progress('Ready!', 1);
+  { const r = Math.random(), riders = [[1 / 12, '🦝', '🦝 A raccoon just hijacked the SkyTrain on the loading bar. Classic Vancouver.'], [1 / 30, '🦢', '🦢 A Canada goose has claimed the loading bar. Do not make eye contact.'], [1 / 60, '🐋', '🐋 Wait… is that an orca riding the loading bar?']];   // a tiny loading-screen surprise
+    let acc = 0; for (const [p, e, t] of riders) { acc += p; if (r < acc) { $('loadbar').dataset.rider = e; if (!$('loadmsg').dataset.warn) $('tip').textContent = t; break; } } }
+  await progress('Reading the real elevation of Vancouver…', 0.02, 'terrain');
+  await initTerrain(progress);
+  await progress('Building the city…', 0.22, 'city');
+  await initCity(progress);
+  // everything else, one module at a time
+  const inits = [['landmarks', buildLandmarks], ['skyline', initSkyline], ['beaches', initBeaches], ['districts', initDistricts], ['lifts', initLifts], ['people', initPeople], ['animals', initAnimals], ['parked vehicles', placeFixedVehicles], ['airport', buildAirport], ['transit', initTransit], ['shops', initShops], ['storefronts', initStorefronts], ['details', initDetails], ['qepark', initQEPark], ['vandusen', initVanDusen], ['community', () => initCommunity(player)], ['snowfun', () => initSnowFun(player)], ['pistes', initPistes], ['trails', () => initTrails(player)], ['slopes', () => initSlopes(player)], ['skiers', initSkiers], ['streetlife', initStreetLife], ['beachlife', initBeachLife], ['activities', () => initActivities(player)], ['minigames', () => initMinigames(player)], ['island', initIsland], ['ships', initShips], ['boats', initBoats], ['airtraffic', initAirTraffic], ['richmond', initRichmond], ['dtes', initDtes], ['ramps', initRamps], ['discover', () => setDiscover(discoverSecret)], ['seasons', initSeasons], ['weather', initWeather], ['citylife', () => initCityLife(player, discoverSecret)], ['garage', () => initGarage(player, discoverSecret)], ['paint', () => initPaint(player, discoverSecret)], ['cityevents', () => initCityEvents(discoverSecret)], ['adverts', initAdverts], ['guns', () => initGuns(player)], ['drones', () => initDrones(player)],['alpine', () => initAlpine(player)]];
+  for (let i = 0; i < inits.length; i++) { await progress(i ? null : 'Building landmarks, ships, ski hills and everything else…', 0.82 + 0.1 * i / inits.length, inits[i][0]); await inits[i][1](); }
+  await progress('Drawing the maps…', 0.93, 'maps');
+  await buildMaps();
+  await progress('Getting your graphics card ready… (only slow the first time)', 0.95, 'shaders');
+  await warmShaders();
+  await progress('Ready!', 1, 'ready');
   $('loading').classList.add('hidden');
   showSelect();
+}
+
+// Shader warm-up (2026-12-03, load speed). Every material needs a small GPU program, compiled by the graphics driver.
+// The game has a few hundred; on Windows laptops each takes ~0.1–0.4 s, and three.js used to compile them all inside the
+// very first frame of the menu: the page froze for ~50 s (measured: 50 s of 98 s in getProgramInfoLog). compileAsync hands
+// them all to the driver at once and lets it compile them in parallel on background threads (KHR_parallel_shader_compile),
+// while the page stays responsive and the bar shows how many are done. It covers every object in the scene, so walking
+// around later also stutters less. Chrome keeps the compiled programs on disk, so the next visit is much quicker.
+async function warmShaders() {
+  camera.position.set(-600 + 2400, 650, -1200); camera.lookAt(0, 80, -900); camera.updateMatrixWorld();   // the menu's first view
+  G.hour = 15.5; updateSky(camera.position.clone().setY(0)); biasDecals(scene);   // sky/environment map and decal settings first: they change which shaders are needed
+  const t0 = performance.now(), progs = renderer.info.programs; let done = false;
+  const prevRT = renderer.getRenderTarget(); renderer.setRenderTarget(warmTarget());
+  renderer.compileAsync(scene, camera).then(() => { done = true; }, () => { done = true; });
+  renderer.setRenderTarget(prevRT);
+  const hasPar = !!renderer.extensions.get('KHR_parallel_shader_compile');
+  while (!done && performance.now() - t0 < 180000) {
+    await new Promise(r => setTimeout(r, 120));
+    if (hasPar) { let ok = 0; for (const p of progs) if (p.isReady()) ok++; $('loadmsg').textContent = `Getting your graphics card ready… ${ok} / ${progs.length} (only slow the first time)`; $('loadbar').style.width = Math.round(96 + 3 * ok / Math.max(1, progs.length)) + '%'; }
+  }
+  window.__shaders = { programs: progs.length, ms: Math.round(performance.now() - t0), parallel: hasPar };
 }
 
 // ---------- character select ----------
@@ -122,7 +159,7 @@ function start(c, save = null) {
     if (typeof save.hour === 'number') G.hour = save.hour;
     player.teleport(save.x, save.z); refreshMarkers();
   } else clearSave();
-  shopLoad(save?.shop); gunsLoad(); mgLoad(save?.mg); journalLoad(save?.jr);
+  shopLoad(save?.shop); gunsLoad(); mgLoad(save?.mg); journalLoad(save?.jr); storyLoad(save?.char === c.id ? save?.story : null);
   prebuildChunksNear(player.x, player.z);
   G.preview = false; G.paused = false;
   $('who').textContent = c.face + ' ' + c.name;
@@ -170,13 +207,14 @@ function openPhone(tab = phoneTab) {
       <h4>Mouse</h4><p>Sensitivity: <input id="sens" type="range" min="0.3" max="2.5" step="0.1" value="${st.sens}"> <b id="sensv">${st.sens.toFixed(1)}</b></p>
       <p><label><input id="inv" type="checkbox" ${st.invertY ? 'checked' : ''}> Invert up/down</label></p>
       <p><label><input id="adult" type="checkbox" ${st.adult !== false ? 'checked' : ''}> 🤬 Grown-up humour (people sometimes swear and make cheeky jokes)</label></p>
+      <p><label><input id="constel" type="checkbox" ${st.constellations ? 'checked' : ''}> ✨ Constellation lines & star names (look up at night and hold still to name a star)</label></p>
       <h4>Other</h4><p><label><input id="fpsck" type="checkbox" ${st.fps ? 'checked' : ''}> Show frames per second (FPS)</label></p>
       <p><label><input id="snd" type="checkbox" ${sound.muted ? '' : 'checked'}> Sound on</label></p>
       <h4>Saved game</h4><p>Your game saves by itself every 20 seconds.</p><p style="display:flex;gap:6px;flex-wrap:wrap"><button id="savenow">💾 Save now</button><button id="wipe" style="background:#e53e3e;color:#fff">🗑️ Delete save &amp; start over</button></p>`;
-    body.querySelectorAll('[data-q]').forEach(b => b.onclick = () => { st.quality = b.dataset.q; saveSettings(); openPhone('settings'); });
+    body.querySelectorAll('[data-q]').forEach(b => b.onclick = () => { st.quality = b.dataset.q; st.qualityAuto = false; saveSettings(); openPhone('settings'); });
     $('sens').oninput = e => { st.sens = +e.target.value; $('sensv').textContent = st.sens.toFixed(1); saveSettings(); };
     $('inv').onchange = e => { st.invertY = e.target.checked; saveSettings(); };
-    $('adult').onchange = e => { st.adult = e.target.checked; saveSettings(); };
+    $('adult').onchange = e => { st.adult = e.target.checked; saveSettings(); }; $('constel').onchange = e => { st.constellations = e.target.checked; saveSettings(); };
     $('fpsck').onchange = e => { st.fps = e.target.checked; saveSettings(); };
     $('snd').onchange = e => { sound.muted = !e.target.checked; };
     $('savenow').onclick = () => { autosave(true); };
@@ -211,12 +249,14 @@ function openPhone(tab = phoneTab) {
     body.innerHTML = `<h4>💵 ${$m(player.money)}</h4><p>Rent income: <b>${$m(rentPerDay())}/day</b> (paid at midnight) · Spent so far: ${$m(OWN.spent)} · Deliveries: ${OWN.gigs}</p>
       <h4>🛵 Delivery gig</h4>${gigHtml}
       <h4>🔑 Your rides</h4>${rideHtml}
+      <h4>🚁 Your drones</h4>${(OWN.drones || []).length ? '<p style="display:flex;gap:6px;flex-wrap:wrap">' + OWN.drones.map(id => `<button data-drone="${id}">${DRONES[id].icon} Launch ${DRONES[id].name}</button>`).join('') + '</p>' : '<p>None yet. Hover & Out Drones 🚁 on W 4th Ave (Kits) sells them; park kiosks 🛸 rent them.</p>'}
       <h4>🏠 Your places</h4>${homeHtml}
       <h4>👕 Your outfits</h4><p style="display:flex;gap:6px;flex-wrap:wrap">${wearHtml}</p>
       <h4>🛍️ Where to shop</h4><p>Every real café ☕ and restaurant 🍜 sells food: walk up and press <kbd>E</kbd> (coffee makes you run faster, food heals you). Stores on the minimap: 👖 Lululemony (Kitsilano), 🎒 Mountain Equipment Co-Nope (Broadway), 🚗 Kits Motors (Burrard St), 🏠 Re/Maxed-Out Realty (Yaletown).</p>`;
     const gs = $('gigs'); if (gs) gs.onclick = () => { if (startGig()) closePhone(); };
     const gx = $('gigx'); if (gx) gx.onclick = () => { cancelGig(); openPhone('wallet'); };
     body.querySelectorAll('[data-ride]').forEach(b => b.onclick = () => { exitHome(); if (player.vehicle) player.exitVehicle(true); if (callRide(b.dataset.ride)) { closePhone(); ui.toast('🔑 Your ride is here', 'Press F to get in.', 2500); } });
+    body.querySelectorAll('[data-drone]').forEach(b => b.onclick = () => { exitHome(); if (player.vehicle) player.exitVehicle(true); closePhone(); launchDrone(b.dataset.drone); });
     body.querySelectorAll('[data-home]').forEach(b => b.onclick = () => { if (activeMission()) { ui.toast('Finish your mission first'); return; } exitHome(); goHome(b.dataset.home); prebuildChunksNear(player.x, player.z); closePhone(); enterHome(b.dataset.home); });
     body.querySelectorAll('[data-wear]').forEach(b => b.onclick = () => { wear(b.dataset.wear); openPhone('wallet'); });
   } else if (tab === 'ads') {   // private ad preview studio (adverts.js)
@@ -298,7 +338,7 @@ const __prof = window.__prof = {}; let __pt0 = 0; function __mark(n) { if (!wind
 let last = performance.now(), fps = 60, previewAng = 0, mapView = 'me', autosaveT = 20, fpsT = 0;
 function autosave(manual = false) {
   if (!player.char || player.dead) return;
-  const ok = writeSave({ char: player.char.id, money: player.money, karma: player.karma, done: [...state.done], found: [...state.found], rode: [...player.stats.rode], x: player.x, z: player.z, season: G.season, seasonAuto: SEASON_STATE.auto, hour: G.hour, shop: shopSave(), mg: mgSave(), jr: journalSave() });
+  const ok = writeSave({ char: player.char.id, money: player.money, karma: player.karma, done: [...state.done], found: [...state.found], rode: [...player.stats.rode], x: player.x, z: player.z, season: G.season, seasonAuto: SEASON_STATE.auto, hour: G.hour, shop: shopSave(), mg: mgSave(), jr: journalSave(), story: storySave() });
   if (manual) ui.toast(ok ? '💾 Game saved' : '⚠️ Could not save', ok ? '' : 'Your browser blocked saving (private window?)', 1800);
 }
 addEventListener('beforeunload', () => autosave());
@@ -310,12 +350,13 @@ const TRAVEL = [['🏙️ Downtown (Canada Place)', 49.2875, -123.1125], ['🚠 
   ['🌋 Mt Baker (Artist Point)', 48.8463, -121.6930, 'You crossed the border (the guard asked about your fruit) and drove up to the snowy volcano.']];
 function loop(now, manual) {
   if (manual !== true) requestAnimationFrame(loop);
+  watchSpeed(now - last);
   const dt = Math.max(0, Math.min(0.05, (now - last) / 1000)); last = Math.max(last, now); G.dt = dt; fps = fps * 0.95 + (1 / Math.max(dt, 1e-3)) * 0.05;
   if (G.preview) {
     previewAng += dt * 0.03; G.hour = 15.5;
     camera.position.set(-600 + Math.cos(previewAng) * 2400, 650, -1200 + Math.sin(previewAng) * 2400); camera.lookAt(0, 80, -900);
     updateSky(camera.position.clone().setY(0)); updateWater(dt); updateLandmarks(dt); cullTreeChunks(camera.position.x, camera.position.z); updateChunks(camera.position.x, camera.position.z); updateBuildingTiles(-600, -1200, 8);
-    renderer.render(scene, camera); endFrameInput(); return;
+    renderWorld(); endFrameInput(); return;   // same path as the game (on High: through the bloom composer), so the shaders warmed up at load are the ones used
   }
   if (!player.model) { endFrameInput(); return; }
   if (minigameOpen()) { updateMinigame(dt); updateHud(player, placeName()); endFrameInput(); return; }   // a game within the game: the world waits
@@ -345,7 +386,7 @@ function loop(now, manual) {
   __mark('updateNightLights(play');
     updateStorefronts(player);
   __mark('updateStorefronts(play');
-    updateDetails(player); updateQEPark(dt, player); updateCommunity(dt, player); updateSkyline(dt, player); updateTreeSeason(dt, player); updateBeaches(dt, player); updateDistricts(dt, player); updateAlpine(dt);
+    updateDetails(player); updateQEPark(dt, player); updateVanDusen(dt, player); updateCommunity(dt, player); updateSkyline(dt, player); updateTreeSeason(dt, player); updateBeaches(dt, player); updateDistricts(dt, player); updateAlpine(dt);
   __mark('updateDetails(player);');
     updateSnowFun(dt, player); updateSlopes(dt, player); updatePistes(dt, player); updateTrails(dt, player); updateWaterfront(dt, player); updateSkiers(dt, player); updateStreetLife(player.x, player.z); updateBeachLife(dt, player); updateActivities(dt, player); updateMinigames(dt, player); updateHouseDetail(player.x, player.z);
   __mark('updateSnowFun(dt, play');
@@ -366,6 +407,7 @@ function loop(now, manual) {
   __mark('updateAnimals(dt, play');
     updateWildlife(dt, player);
     updateGuns(dt, player);   // guns: aiming, shooting, range, hunting
+    updateDrones(dt, player);   // drones: flying, battery, jobs, surprises
   __mark('updateWildlife(dt, pla');
     updateLandmarks(dt);
   __mark('updateLandmarks(dt);');
@@ -374,7 +416,7 @@ function loop(now, manual) {
     updateSocial(dt, player);
   __mark('updateSocial(dt, playe');
   }
-  updateCamera(dt); artCamera(camera, dt); rideCamera(camera, dt); qeCamera(camera, dt); gunCamera(camera, dt);
+  updateCamera(dt); artCamera(camera, dt); rideCamera(camera, dt); qeCamera(camera, dt); gunCamera(camera, dt); droneCamera(camera, dt); storyCamera(camera, dt);
   __mark('updateCamera(dt);');
   updateSky(player); updateSkyEvents(dt, player); updateCityNight(); updateWater(dt); updateBuildingTiles(player.x, player.z);
   __mark('updateSky(player); upd');
@@ -386,7 +428,7 @@ function loop(now, manual) {
   __mark('updateBubbles(animals.');
   updateHud(player, placeName());
   __mark('updateHud(player, plac');
-  drawMinimap(player, missionMarkers().concat(communityMarkers(), shopMarkers(), gunMarkers(), minigameMarkers(), golfMarkers(), charterMarkers(), snowMarkers(), ...slopeMarkers(), dtesMarkers(), rampMarkers().filter(r => Math.hypot(r.x - player.x, r.z - player.z) < 900), transitStops().map(s => ({ x: s.x, z: s.z, icon: s.kind === 'boat' ? '⛴️' : s.kind === 'bus' ? '🚌' : '🚆' })), vehicles.filter(v => v.keep && !v.driver && ['heli', 'seaplane', 'jetski', 'kayak', 'sailboat', 'speedboat', 'yacht'].includes(v.type)).map(v => ({ x: v.x, z: v.z, icon: { heli: '🚁', seaplane: '🛩️', kayak: '🛶', sailboat: '⛵', yacht: '🛥️' }[v.type] || '🚤' }))));
+  drawMinimap(player, missionMarkers().concat(communityMarkers(), shopMarkers(), droneMarkers(), gunMarkers(), minigameMarkers(), golfMarkers(), charterMarkers(), snowMarkers(), ...slopeMarkers(), dtesMarkers(), rampMarkers().filter(r => Math.hypot(r.x - player.x, r.z - player.z) < 900), transitStops().map(s => ({ x: s.x, z: s.z, icon: s.kind === 'boat' ? '⛴️' : s.kind === 'bus' ? '🚌' : '🚆' })), vehicles.filter(v => v.keep && !v.driver && ['heli', 'seaplane', 'jetski', 'kayak', 'sailboat', 'speedboat', 'yacht'].includes(v.type)).map(v => ({ x: v.x, z: v.z, icon: { heli: '🚁', seaplane: '🛩️', kayak: '🛶', sailboat: '⛵', yacht: '🛥️' }[v.type] || '🚤' }))));
   __mark('drawMinimap(player, mi');
   window.__camHold?.();   // test hook: a still camera for screenshots
   G.camHigh = camera.position.y - heightAt(camera.position.x, camera.position.z);
@@ -397,6 +439,36 @@ function loop(now, manual) {
   __mark('renderer.render(scene,');
   endFrameInput();
 }
+// ---------- slow computers (2026-12-03) ----------
+// Automatic step-down: if the game picked the graphics quality itself (first visit online: `qualityAuto`) and it runs below
+// 18 FPS for two 10-second stretches in a row while you play, it drops one level (High → Medium → Low) and says so.
+// Choosing a quality yourself in Phone → Settings switches this off. Hidden tabs, menus and loading don't count.
+const SPEED = { t: 0, n: 0, slow: 0, lastDrop: -1e9 };
+function watchSpeed(ms) {
+  if (!player.model || G.preview || G.paused || G.dialogOpen || document.hidden || ms <= 0 || ms > 1000) { SPEED.t = SPEED.n = 0; return; }
+  SPEED.t += ms; SPEED.n++;
+  if (SPEED.t < 10000) return;
+  const avg = SPEED.n / (SPEED.t / 1000); SPEED.t = SPEED.n = 0;
+  SPEED.slow = avg < 18 ? SPEED.slow + 1 : 0;
+  const st = G.settings, next = { high: 'medium', medium: 'low' }[st?.quality];
+  if (SPEED.slow >= 2 && st.qualityAuto === true && next && performance.now() - SPEED.lastDrop > 60000) {
+    SPEED.slow = 0; SPEED.lastDrop = performance.now(); st.quality = next; saveSettings(); window.__qualityDrops = (window.__qualityDrops || 0) + 1;
+    ui.toast(`🐢 Switched to ${QUALITY[next].name} graphics`, 'The game was running slowly on this computer. Change it any time in Phone (Tab) → Settings.', 6000);
+  }
+}
+window.__speed = SPEED;
+// The graphics card ran out of memory (or its driver restarted): the 3D picture is gone and can't come back by itself.
+// Save, explain in plain words, and offer a one-click reload one quality level lower.
+renderer.domElement.addEventListener('webglcontextlost', e => {
+  e.preventDefault(); try { if (player.model) autosave(); } catch (err) { /* ignore */ }
+  const box = document.createElement('div'); box.className = 'screen'; box.style.zIndex = 99;
+  const lower = { high: 'medium', medium: 'low' }[G.settings?.quality];
+  box.innerHTML = `<div class="card" style="max-width:520px"><h1>Oops, the graphics card <span>gave up</span></h1><p>Your computer's graphics ran out of memory (this can happen with lots of other tabs or apps open). Your game was saved.</p><p style="margin-top:18px"><button id="glreload" style="font-size:17px;padding:10px 18px">${lower ? 'Reload with ' + QUALITY[lower].name + ' graphics' : 'Reload the game'}</button></p></div>`;
+  document.body.appendChild(box);
+  box.querySelector('#glreload').onclick = () => { if (lower) { G.settings.quality = lower; G.settings.qualityAuto = false; saveSettings(); } location.reload(); };
+}, false);
+// anything that breaks while loading shows up on the loading screen instead of a silent frozen bar
+addEventListener('error', e => { if (!$('loading').classList.contains('hidden')) $('loadmsg').textContent = 'Oops, something broke while loading: ' + (e.message || e.error); });
 requestAnimationFrame(loop);
 // testing helper: advance the game n frames even if the tab is in the background
 window.__game = { player, G, vehicles, SPOTS, tick(n = 1) { for (let i = 0; i < n; i++) { last -= 33; loop(performance.now(), true); } } };

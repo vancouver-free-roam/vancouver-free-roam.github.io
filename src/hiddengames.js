@@ -13,6 +13,7 @@ import { MG, openGame, registerGame, minigameOpen } from './minigames.js';
 import { K, pay } from './hgkit.js';
 import { GAMES1 } from './hgames1.js';
 import { GAMES2 } from './hgames2.js';
+import { MAZE } from './vandusen.js';
 
 const ALL = { ...GAMES1, ...GAMES2 };
 // id: [lat, lon] (or a SPOTS id), the prompt label, the story card, and the hint another game's ending gives for it
@@ -33,7 +34,7 @@ const HIDE = {
   word: { at: [49.2795, -122.9240], label: '🔤 A wooden puzzle board on Burnaby Mountain', story: 'A carved board: "FIVE LETTERS. SIX TRIES. THINK LIKE A BRITISH COLUMBIAN. — Prof. Quill (retired crossword setter)". A raven lands on top and watches you with great interest.', hint: 'Burnaby Mountain: a crossword setter left a word puzzle on a post.' },
   sushi: { at: [49.1247, -123.1835], label: '🏮 A tiny sushi cart on the Steveston wharf, unattended', story: 'A sign: "BACK IN 5 MIN — CHEF HIRO". Ten minutes later, a fishing boat full of hungry tourists docks. Everyone looks at you. You are wearing an apron somehow.', hint: 'Steveston: a little sushi cart on the wharf needs a chef.' },
   cards: { at: [50.1155, -122.9540], label: '🃏 A deck of cards and a tiny Sasquatch figure on a table', story: 'A ski bum in a 1997 onesie sits down: "Gnarly Greg. You play Sasquatch Showdown? BC critters only, bro. Loser buys poutine." He shuffles very, very fast.', hint: 'Whistler Village: a deck of critter cards waits on a table near the rings.' },
-  maze: { at: [49.2374, -123.1316], label: '🌞 A stone sundial with a glowing gold pointer', story: 'The sundial clicks and a hedge parts. A garden staffer whispers: "Three rare tulip bulbs fell into the maze. Gord the gardener blames everyone. Find them before closing… and don\'t let Gord catch you."', hint: 'VanDusen Garden: a sundial by the hedge maze has a glowing pointer.' },
+  maze: { at: [49.2374, -123.1316], label: '🌞 A stone sundial with a glowing gold pointer, in the heart of the maze', story: 'The sundial clicks and a hedge parts. A garden staffer whispers: "Three rare tulip bulbs fell into the maze. Gord the gardener blames everyone. Find them before closing… and don\'t let Gord catch you."', hint: 'VanDusen Garden: solve the hedge maze by the west edge. A sundial waits in its heart.' },
   mystery: { at: [49.3095, -123.0812], label: '🔍 A coat rack with a detective cap and a magnifying glass', story: 'A note pinned to the cap: "Detective wanted. Reward." The SeaBus captain runs up in tears: his lucky red toque has been stolen. You put on the cap. You are a detective now.', hint: 'Lonsdale Quay: a detective\'s cap hangs on a coat rack by the SeaBus.' },
 };
 const ORDER = Object.keys(HIDE);
@@ -113,7 +114,7 @@ function build(id, h) {
   if (h.spot === 'hollowtree' && SPOTS.hollowtree) {   // on the outside of the giant cedar's bark (radius ~4.5 m)
     const s = SPOTS.hollowtree; let a = 0; for (let k = 0; k < 16; k++) { const aa = k * 0.39; if (!blocked(s.x + Math.sin(aa) * 6, s.z + Math.cos(aa) * 6, 1)) { a = aa; break; } }
     x = s.x + Math.sin(a) * 4.45; z = s.z + Math.cos(a) * 4.45; yaw = a; lz = 1.0;
-  } else [x, z] = openSpot(...toXZ(...h.at), id === 'slalom' || id === 'cave' ? 2.5 : 1.6);
+  } else if (id === 'maze') { [x, z] = MAZE.sundial; lz = 0.9; yaw = Math.PI / 2; } else [x, z] = openSpot(...toXZ(...h.at), id === 'slalom' || id === 'cave' ? 2.5 : 1.6);
   g.position.set(x, groundAt(x, z), z); g.rotation.y = yaw; scene.add(g);
   PROPS[id](g); g.updateMatrixWorld(true);
   const v = new THREE.Vector3(0, 0, lz).applyMatrix4(g.matrixWorld);

@@ -20,8 +20,8 @@ import { snowFunPrompt } from './snowfun.js';
 import { slopesPrompt } from './slopes.js';
 import { activityPrompt } from './activities.js';
 import { qePrompt } from './qepark.js';
-import { communityPrompt } from './community.js';
 import { alpinePrompt } from './alpine.js';
+import { communityPrompt } from './community.js';
 import { trailsPrompt } from './trails.js';
 import { minigamePrompt } from './minigames.js';
 import { boatPrompt } from './boats.js';
@@ -29,10 +29,13 @@ import { shipPrompt } from './cargoships.js';
 import { portPrompt } from './port.js';
 import { faunaPrompt } from './fauna.js';
 import { gunPrompt } from './guns.js';
+import { dronePrompt, droneJob, _drones } from './drones.js';
 import { parkedSpots } from './streetlife.js';
 import { shopPrompt, updateShops, gigText, gigActive, startGig, stopGig, OWN } from './shops.js';
 import { setWeather, W, splashStats } from './weather.js';
 import { EVENT_SPOTS, nearCherry } from './seasons.js';
+import { choose, flag, setFlag, updateStory, cutsceneOn } from './story.js';
+import { playScene, afterChapter } from './storyscenes.js';
 
 const XZ = (lat, lon) => { const [x, z] = toXZ(lat, lon); return { x, z }; };
 
@@ -147,27 +150,43 @@ const reward = (money, karma = 0, msg = '') => { player.money += money; player.k
 const P = (lat, lon) => XZ(lat, lon);
 export const MISSIONS = [
   // ---- Kai ----
-  { id: 'kai1', who: 'kai', title: 'Oat Milk Emergency', desc: 'A Gastown café ran out of oat milk. Civilisation is collapsing. Grab a carton from Granville Island and get it there fast.', start: P(49.2742, -123.1545),
+  { id: 'kai1', who: 'kai', title: 'Oat Milk Emergency', desc: 'Chapter 1. Skye\'s café ran out of oat milk. Grab a carton from Granville Island and get it to Gastown fast.', start: P(49.2742, -123.1545),
     async run() {
-      await talk('Barista Skye (on the phone)', 'Kai! We are OUT of oat milk. People are drinking DAIRY. Someone just cried. Get a carton from Granville Island Market and bring it to Gastown. You have 8 minutes. Bikes are faster than cars in this city, trust me.', ['On it!']);
+      await playScene('kai1');
       setDeadline(480);
       await goto(P(49.2712, -123.1342), 'Pick up the oat milk at <b>Granville Island Public Market</b>');
       ui.toast('🥛 Got the oat milk!', 'Now to Gastown, quickly!');
-      await goto(P(49.2841, -123.1075), 'Deliver the oat milk to the café by the <b>Gastown Steam Clock</b>');
+      // twist: a lost kid by the market
+      const h = await choose('Arlo (age 6, dinosaur backpack)', 'Excuse me… I can\'t find my mom. She said "meet at the boats". There are a LOT of boats.', [
+        { t: '"Come on, I\'ll walk you to the info booth." (costs time)', set: { 'kai.arlo': 1 }, add: { 'kai.heart': 1 }, karma: 2 },
+        { t: '"Ask that security guard, buddy! Sorry!"', karma: -1 }], { timed: 10 });
+      if (h === 0) { active.deadline += 40; await goto(P(49.2718, -123.1352), 'Walk Arlo to the <b>info booth</b> (Skye will understand… right?)', { r: 10 }); ui.toast('🦕 Arlo found his mom', 'She gives you a granola bar. Tyler will never find this one.', 3000); }
+      await goto(P(49.2841, -123.1075), 'Deliver the oat milk to <b>Bean There</b> by the Gastown Steam Clock');
+      await playScene('kai1', 'end');
       reward(120, 1, 'The café crowd gives you a slow clap. Someone offers you kombucha.');
     } },
-  { id: 'kai2', who: 'kai', title: 'Seawall Sprint', desc: 'Race around the Stanley Park seawall on a bike. Grab a bike from any Mobee bike-share station.', start: P(49.2925, -123.1260),
+  { id: 'kai2', who: 'kai', title: 'Seawall Sprint', desc: 'Chapter 2. Race Chad Spokes around the Stanley Park seawall on a bike. Grab one from any Mobee station.', start: P(49.2925, -123.1260),
     async run() {
-      await talk('Rival cyclist Chad', 'Bro. I did the seawall in like, 4 minutes on my $9,000 carbon bike. You on a share bike? LOL. Hit all the checkpoints. Bikes only. Go!', ['You\'re on, Chad']);
+      await playScene('kai2');
       if (!player.vehicle || !['bike', 'motorbike', 'scooter'].includes(player.vehicle.type)) await goto(player, 'Get on a <b>bike</b> (look for 🚲 on the map or a Mobee station)', { r: 9999, vehicle: ['bike', 'scooter'] });
       setDeadline(900);
       const cps = [[49.2985, -123.1185], [49.3020, -123.1240], [49.3110, -123.1375], [49.3060, -123.1530], [49.3000, -123.1580], [49.2930, -123.1505], [49.2870, -123.1430]];
-      for (let i = 0; i < cps.length; i++) await goto(P(...cps[i]), `Seawall checkpoint <b>${i + 1}/${cps.length}</b> — on your bike!`, { r: 22, vehicle: ['bike', 'scooter'] });
-      reward(200, 1, 'Chad is speechless. He\'s going to post about it anyway.');
+      for (let i = 0; i < cps.length; i++) {
+        await goto(P(...cps[i]), `Seawall checkpoint <b>${i + 1}/${cps.length}</b> — on your bike!`, { r: 22, vehicle: ['bike', 'scooter'] });
+        if (i === 2) {   // twist: Chad wipes out at Siwash Rock
+          await playScene('kai2', 'mid');
+          const c = await choose('Chad Spokes (in a bush)', 'Bro… my chain… my pride… go on without me. Actually no. Don\'t. Please.', [
+            { t: 'Stop and fix his chain', set: { 'kai.chad': 'helped' }, add: { 'kai.heart': 1 }, karma: 2 },
+            { t: 'Keep racing (it\'s Chad)', set: { 'kai.chad': 'left' } }], { timed: 8 });
+          if (c === 0) { active.deadline += 30; ui.toast('🔧 Chain fixed', 'Chad hugs you. It is very sweaty. You lose 30 s but gain… a friend?', 3200); }
+        }
+      }
+      await playScene('kai2', 'end');
+      reward(200, 1, flag('kai.chad') === 'helped' ? 'Chad posts: "Lost to a legend. And a friend." 40k likes (20k bought).' : 'Chad is speechless. He\'s going to post about it anyway.');
     } },
-  { id: 'kai3', who: 'kai', title: 'Goose Diplomacy', desc: 'The Stanley Park geese stole your sandwich. Get it back. They will not go quietly.', start: P(49.2955, -123.1380),
+  { id: 'kai3', who: 'kai', title: 'Goose Diplomacy', desc: 'Chapter 3. The Stanley Park geese stole your sandwich. Get it back. They will not go quietly.', start: P(49.2955, -123.1380),
     async run() {
-      await talk('Kai (thinking)', 'That goose took my vegan banh mi and LOOKED me in the eye. This is personal. The sandwich is near Lost Lagoon. Grab it and run!', ['Honk honk, it\'s on']);
+      await playScene('kai3');
       const sp = P(49.2950, -123.1395);
       for (const a of animals) if (a.kind === 'goose' && Math.hypot(a.x - sp.x, a.z - sp.z) < 200) { a.flock = { x: sp.x, z: sp.z }; }
       setDeadline(120);
@@ -175,182 +194,265 @@ export const MISSIONS = [
       const from = { x: player.x, z: player.z }; setWaypoint(null);
       objective('RUN! Get <b>80 m</b> away from the geese');
       await waitFor(() => Math.hypot(player.x - from.x, player.z - from.z) > 80 ? 'ok' : (G.t > active.deadline ? 'fail' : false)).then(r => { if (r === 'fail') throw new Fail('The geese won.'); });
-      reward(80, 0, 'You escaped with 70% of the sandwich. Victory.');
+      const c = await choose('A kid on a bench', 'The goose took my sandwich TOO. It was peanut butter. He didn\'t even like it. He just wanted to win.', [
+        { t: 'Give her half your banh mi', add: { 'kai.heart': 1 }, karma: 2, say: ['🥪 Shared', '"It has TOFU in it? …It\'s actually good."'] },
+        { t: '"Life is hard, kid. Geese are harder."', say: ['🪿', 'Somewhere, a goose honks approvingly.'] }]);
+      reward(80, 0, c === 0 ? 'You escaped with 35% of the sandwich. Somehow you feel fuller.' : 'You escaped with 70% of the sandwich. Victory.');
     } },
   // ---- Brenda ----
-  { id: 'bre1', who: 'brenda', title: 'Open House Blitz', desc: 'Put OPEN HOUSE signs at four listings before the 2pm open houses. Driving recommended.', start: P(49.2748, -123.1218),
+  { id: 'bre1', who: 'brenda', title: 'Open House Blitz', desc: 'Chapter 1. Put OPEN HOUSE signs at four listings before the 2pm open houses. Driving recommended.', start: P(49.2748, -123.1218),
     async run() {
-      await talk('Brenda', 'Four listings, four signs, five minutes. "Charming" means tiny, "character" means it leaks, and "close to transit" means there\'s a bus stop outside the bedroom. Let\'s sell some dreams!', ['Let\'s go!']);
+      await playScene('bre1');
       setDeadline(300);
-      await collect([P(49.2790, -123.1300), P(49.2865, -123.1330), P(49.2820, -123.1200), P(49.2765, -123.1140)], 'sign', 'Place OPEN HOUSE signs');
-      reward(250, -1, 'All four places got 40 offers each. Over asking. In cash.');
+      await collect([P(49.2790, -123.1300), P(49.2865, -123.1330)], 'sign', 'Place OPEN HOUSE signs');
+      await playScene('bre1', 'mid');
+      const c = await choose('Brenda (thinking)', 'Chad Huckster is covering your signs. You could put his signs back where he found them… or "accidentally" drop them in False Creek.', [
+        { t: 'Rise above it. Fix your signs.', add: { 'bre.honest': 1 }, karma: 1 },
+        { t: 'Into the creek they go', karma: -2, set: { 'bre.creek': 1 }, say: ['🌊 Splash', 'A seal surfaces wearing a HUCKSTER sign. It looks… expensive.'] }], { timed: 10 });
+      await collect([P(49.2820, -123.1200), P(49.2765, -123.1140)], 'sign', 'Place the last OPEN HOUSE signs');
+      reward(250, -1, c === 0 ? 'All four places got 40 offers each. Dmitri raises one eyebrow. That\'s a lot for Dmitri.' : 'All four places got 40 offers each. Chad has filed a complaint with the seal.');
     } },
-  { id: 'bre2', who: 'brenda', title: 'The 380 sq ft Dream', desc: 'Pick up a client at Waterfront Station and show them a "luxury micro-suite" in Yaletown.', start: P(49.2860, -123.1115),
+  { id: 'bre2', who: 'brenda', title: 'The 380 sq ft Dream', desc: 'Chapter 2. Pick up first-time buyer Gary at Waterfront Station and show him a "luxury micro-suite" in Yaletown.', start: P(49.2860, -123.1115),
     async run() {
-      await talk('Client Gary', 'Hi Brenda! My budget is $1.4 million. I\'d like a 3-bedroom house with a yard, close to downtown?', ['Haha. Haha. Get in.']);
+      await playScene('bre2');
       setDeadline(240);
       await goto(P(49.2740, -123.1205), 'Drive Gary to the micro-suite in <b>Yaletown</b>');
-      const c = await talk('Gary', 'This is… the whole condo? The bed folds into the fridge? Be honest with me, Brenda. Is this a good deal?', ['Be honest: "No, Gary. Rent for now."', 'Upsell: "It\'s an INVESTMENT, Gary."']);
-      if (c === 0) reward(100, 3, 'Gary is grateful. You feel strange. Is this… integrity?'); else reward(400, -3, 'Gary signs. He will live in a fridge. You buy a boat.');
+      const c = await choose('Gary', 'This is… the whole condo? The bed folds into the fridge? Be honest with me, Brenda. Is this a good deal?', [
+        { t: 'Be honest: "No, Gary. Rent for now."', add: { 'bre.honest': 1 }, karma: 3 },
+        { t: 'Upsell: "It\'s an INVESTMENT, Gary."', karma: -3 }]);
+      if (c === 0) reward(100, 0, 'Gary is grateful. You feel strange. Is this… integrity?'); else reward(400, 0, 'Gary signs. He will live in a fridge. You buy a boat.');
     } },
-  { id: 'bre3', who: 'brenda', title: 'SOLD: Grouse Mountain', desc: 'A billionaire wants "a place with a view". Plant a SOLD sign on top of Grouse Mountain. A helicopter would help…', start: P(49.2869, -123.1050),
+  { id: 'bre3', who: 'brenda', title: 'SOLD: Grouse Mountain', desc: 'Chapter 3. A billionaire wants "a place with a view". Plant a SOLD sign on top of Grouse Mountain. A helicopter would help…', start: P(49.2869, -123.1050),
     async run() {
-      await talk('Brenda', 'The client wants the top of Grouse Mountain. It\'s not for sale. Details! Take the helicopter at the waterfront heliport and plant the sign at the summit. 10 minutes.', ['Lift off!']);
+      await playScene('bre3');
       setDeadline(600);
       await goto({ ...SPOTS.grouse }, 'Plant the SOLD sign by the <b>Grouse Mountain chalet</b>', { r: 60 });
-      addMesh(new THREE.BoxGeometry(3, 2, 0.15), std('#c53030', { emissive: '#400' }), SPOTS.grouse.x + 30, SPOTS.grouse.y + 2, SPOTS.grouse.z);
-      reward(1000, -2, 'The grizzly bears were not consulted.');
+      await playScene('bre3', 'mid');
+      const c = await choose('Brenda', 'Coola and Grinder, the orphaned grizzlies, are watching you hold a SOLD sign. One of them yawns. It feels like judgement.', [
+        { t: 'Call Skyler: "It\'s a refuge. Not for sale."', add: { 'bre.honest': 1 }, karma: 3 },
+        { t: 'Plant the sign. Bears can\'t read.', karma: -2 }]);
+      if (c === 1) addMesh(new THREE.BoxGeometry(3, 2, 0.15), std('#c53030', { emissive: '#400' }), SPOTS.grouse.x + 30, SPOTS.grouse.y + 2, SPOTS.grouse.z);
+      reward(c === 0 ? 300 : 1000, 0, c === 0 ? 'Skyler is furious. Then he donates to the refuge "for the brand". You still get a finder\'s fee.' : 'The grizzly bears were not consulted.');
     } },
   // ---- Dex ----
-  { id: 'dex1', who: 'dex', title: 'Craft Services Run', desc: 'The director wants donuts. Six of them. Scattered across downtown, because film crews are chaos.', start: P(49.2843, -123.1078),
+  { id: 'dex1', who: 'dex', title: 'Craft Services Run', desc: 'Chapter 1. The director wants donuts. Six of them. Scattered across downtown, because film crews are chaos.', start: P(49.2843, -123.1078),
     async run() {
-      await talk('Director Lars', 'Dex, darling, you\'re not in this scene. Your character died in the cold open. But we NEED donuts. Six. Four minutes. Go go go!', ['I\'m a trained actor!']);
+      await playScene('dex1');
       setDeadline(240);
-      await collect([P(49.2850, -123.1120), P(49.2830, -123.1160), P(49.2815, -123.1100), P(49.2860, -123.1050), P(49.2800, -123.1135), P(49.2875, -123.1145)], 'donut', 'Grab donuts');
+      await collect([P(49.2850, -123.1120), P(49.2830, -123.1160), P(49.2815, -123.1100)], 'donut', 'Grab donuts');
+      ui.toast('📱 Rosa from lighting', '"Dex! I grabbed the maple bars. Meet you at the trailers. Don\'t tell Lars I helped."', 3500);
+      await collect([P(49.2860, -123.1050), P(49.2800, -123.1135), P(49.2875, -123.1145)], 'donut', 'Grab the last donuts');
+      await choose('Dex (thinking)', 'Lars will ask who saved craft services. Rosa found half of them.', [
+        { t: 'Credit the crew', set: { 'dex.credit': 1 }, add: { 'dex.truth': 1 }, karma: 1 },
+        { t: 'Take all the credit', karma: -1 }]);
+      await playScene('dex1', 'end');
       reward(150, 0, 'Lars eats all six. You get a "thanks, buddy".');
     } },
-  { id: 'dex2', who: 'dex', title: 'The Aerial Shot', desc: 'Fly the camera helicopter around BC Place, then UNDER the Lions Gate Bridge. Because cinema.', start: P(49.2869, -123.1050),
+  { id: 'dex2', who: 'dex', title: 'The Aerial Shot', desc: 'Chapter 2. Fly the camera helicopter around BC Place, then UNDER the Lions Gate Bridge. Because cinema.', start: P(49.2869, -123.1050),
     async run() {
-      await talk('Director Lars', 'We need a sweeping helicopter shot. Circle BC Place, then fly UNDER the Lions Gate Bridge. Our pilot quit, so… you\'re the pilot now. You have a license, right? Don\'t answer that.', ['Rolling!']);
+      await playScene('dex2');
       if (player.vehicle?.type !== 'heli') await goto({ x: player.x, z: player.z }, 'Get in the <b>helicopter</b> at the heliport (F)', { r: 99999, vehicle: ['heli'] });
       setDeadline(480);
       const bp = SPOTS.bcplace;
       await goto({ x: bp.x, z: bp.z }, 'Fly over <b>BC Place</b>', { r: 120, vehicle: ['heli'] });
+      ui.toast('🎬 Lars (radio)', '"Gorgeous! Now — lower, darling. LOWER. Under the bridge. Make the seagulls nervous."', 3500);
       const lg = SPOTS.lionsgate || P(49.3155, -123.1385);
       await goto({ x: lg.x, z: lg.z }, 'Fly <b>UNDER</b> the Lions Gate Bridge deck!', { r: 60, vehicle: ['heli'], under: (lg.y || 60) - 6 });
       reward(500, 0, '"THAT\'S A WRAP!" — the shot goes viral. You\'re still not credited.');
     } },
-  { id: 'dex3', who: 'dex', title: 'Paparazzi Panic', desc: 'Get from the film set to English Bay in the red sports car before the paparazzi catch you.', start: P(49.2841, -123.1080),
+  { id: 'dex3', who: 'dex', title: 'Paparazzi Panic', desc: 'Chapter 3. Get from the film set to English Bay in the red sports car before the paparazzi catch you.', start: P(49.2841, -123.1080),
     async run() {
-      await talk('Dex', 'Paparazzi! They think I\'m someone famous. I am NOT going to correct them. The red sports car is parked right here. English Bay, two and a half minutes!', ['Floor it']);
+      await playScene('dex3');
       setDeadline(150);
       if (player.vehicle?.type !== 'sports') await goto({ x: player.x, z: player.z }, 'Get in the <b>red sports car</b>', { r: 99999, vehicle: ['sports'] });
       await goto({ ...SPOTS.inukshuk }, 'Reach the <b>Inukshuk at English Bay</b>', { r: 30 });
-      reward(220, 0, 'One photo gets out. The headline: "Who Is This Man?"');
+      await playScene('dex3', 'end');
+      const c = await choose('Paparazzo', '"Are you Brock Chiselton? Yes or no! $500 for an exclusive!"', [
+        { t: '"No. I\'m Dex Sterling. Remember the name."', add: { 'dex.truth': 1 }, say: ['📸', '"Who?" He takes one photo anyway. Out of pity.'] },
+        { t: '"…Yes. I am Brock. Pay me."', money: 500, karma: -2, set: { 'dex.lied': 1 }, say: ['📸 $500', 'Tomorrow\'s headline: "BROCK CHISELTON LOOKS DIFFERENT NOW".'] }], { timed: 8 });
+      reward(220, 0, c === 0 ? 'One photo gets out. The headline: "Who Is This Man?" It\'s a start.' : 'Brock\'s publicist sends you a very long email.');
     } },
   // ---- Mei ----
-  { id: 'mei1', who: 'mei', title: 'Something\'s Off at Playland', desc: 'Fright Nights at Playland. The "actors" are a bit… too convincing. Film three of them up close.', start: P(49.2805, -123.0985),
+  { id: 'mei1', who: 'mei', title: 'Something\'s Off at Playland', desc: 'Chapter 1. Fright Nights at Playland. The "actors" are a bit… too convincing. Film three of them up close.', start: P(49.2805, -123.0985),
     async run() {
-      await talk('Mei', 'Hey besties, it\'s Mei! Today we\'re at Playland\'s Fright Nights where people say the zombie actors don\'t clock out. Smash that subscribe button. Let\'s go get footage!', ['Start recording']);
+      await playScene('mei1');
       await goto({ x: ZONE.x, z: ZONE.z }, 'Head to <b>Playland</b> on East Hastings', { r: 250 });
       let shots = 0, cool = 0;
       objective('Film zombies up close (within 8 m)');
       await waitFor(dt => { cool -= dt; const z = zombies.find(z => z.state !== 'dead' && Math.hypot(z.x - player.x, z.z - player.z) < 8); if (z && cool <= 0) { shots++; cool = 2; sfx.coin(); ui.toast(`📸 Footage ${shots}/3`, ''); } objective(`Film zombies up close: <b>${shots}/3</b> (hockey stick: click)`); return shots >= 3 ? 'ok' : false; });
-      reward(120, 0, 'The footage gets 9 views. Three are your mom.');
+      await playScene('mei1', 'end');
+      const c = await choose('Mei', 'One of the clips shows a terrified teenage Playland worker hiding in the ticket booth. It\'s the scariest shot you have.', [
+        { t: 'Blur his face. He\'s a kid.', add: { 'mei.kind': 1 }, karma: 2 },
+        { t: 'Post it raw. Views are views.', karma: -2, money: 40 }]);
+      reward(120, 0, c === 0 ? 'The footage gets 9 views. Three are your mom. One comment: "classy blur, respect".' : 'The footage gets 900 views and one very angry email from the kid\'s mom.');
     } },
-  { id: 'mei2', who: 'mei', title: 'Hockey Stick Justice', desc: 'They\'re real. Grab your Canucks stick and take out 15 zombies before they reach the Hastings bus.', start: { x: ZONE.x - 260, z: ZONE.z - 30 },
+  { id: 'mei2', who: 'mei', title: 'Hockey Stick Justice', desc: 'Chapter 2. They\'re real. Grab your Canucks stick and take out 15 zombies before they reach the Hastings bus.', start: { x: ZONE.x - 260, z: ZONE.z - 30 },
     async run() {
-      await talk('Mei', 'OK this is NOT a costume. Good thing I always carry a hockey stick. Very normal Vancouver thing. Click to swing!', ['Go Canucks Go!']);
-      const k0 = zstats.kills;
-      await waitFor(() => { objective(`Take out zombies: <b>${zstats.kills - k0}/15</b> (click to swing your stick)`); return zstats.kills - k0 >= 15 ? 'ok' : false; });
-      reward(300, 2, 'Livestream peaks at 4.2 million viewers. Sponsors are calling.');
+      await playScene('mei2');
+      const k0 = zstats.kills; let saved = false;
+      await waitFor(() => {
+        const k = zstats.kills - k0;
+        objective(`Take out zombies: <b>${Math.min(k, 15)}/15</b> (click to swing your stick)`);
+        return k >= 8 ? 'ok' : false;
+      });
+      // twist: a GhostBroz streamer is cornered
+      await playScene('mei2', 'mid');
+      const b = landPoint({ x: ZONE.x + 40, z: ZONE.z + 25 });
+      await goto(b, 'Save the <b>GhostBroz streamer</b> (he\'s cornered by the Wooden Roller Coaster)', { r: 10 });
+      saved = true; ui.toast('🥤 You grabbed his can', '"UNDEAD RED — Taste the Afterlife". Why does Playland sell this?', 3500); setFlag('mei.can', 1);
+      await waitFor(() => { const k = zstats.kills - k0; objective(`Take out zombies: <b>${Math.min(k, 15)}/15</b>`); return k >= 15 ? 'ok' : false; });
+      reward(300, saved ? 3 : 2, 'Livestream peaks at 4.2 million viewers. The GhostBroz unfollow you out of shame.');
     } },
-  { id: 'mei3', who: 'mei', title: 'Patient Zero', desc: 'Find the Zombie King by the Ferris wheel and end this.', start: { x: ZONE.x - 120, z: ZONE.z + 60 },
+  { id: 'mei3', who: 'mei', title: 'Patient Zero', desc: 'Chapter 3. Find the Zombie King by the Ferris wheel and end this.', start: { x: ZONE.x - 120, z: ZONE.z + 60 },
     async run() {
+      await playScene('mei3');
       const k = spawnZombie(SPOTS.playland.x + 5, SPOTS.playland.z + 12); k.keep = true; k.cols.shirt = '#d4a017'; k.speed = 1.8; say(k, 'I AM THE ZOMBIE KING!', 4000, 'zombie');
-      const before = zstats.kills;
       await goto({ x: k.x, z: k.z }, 'Find the <b>Zombie King</b> by the Ferris wheel', { r: 30 });
       await waitFor(() => { objective('Defeat the <b>Zombie King</b> (golden shirt)'); return k.state === 'dead' ? 'ok' : false; });
-      await talk('The "Zombie King"', 'OW! OK OK! I\'m not a zombie, I\'m Todd from marketing! The others are real though. Probably. Please don\'t put this on YouTube.', ['Already uploaded, Todd.']);
-      reward(500, 1, 'The video goes viral. You are now a Vancouver legend.');
+      await talk('The "Zombie King"', 'OW! OK OK! I\'m Todd from marketing! We gave out free UNDEAD RED samples and… some people reacted. Strongly. Please don\'t put this on YouTube. I have a mortgage. In Vancouver.', ['…']);
+      const c = await choose('Mei', 'Todd is begging. The real story is huge: a sponsor\'s drink started the Fright Nights outbreak.', [
+        { t: 'Expose UNDEAD RED. People need to know.', set: { 'mei.expose': 1 }, karma: 2 },
+        { t: 'Keep Todd\'s secret (he offers $500)', money: 500, karma: -2 }]);
+      reward(500, 1, c === 0 ? '"THE DRINK THAT MADE ZOMBIES" — 8 million views. Todd gets a new job. In a different city.' : 'Todd pays. You feel a little like a zombie yourself.');
     } },
   // ---- Stage 2: Sea-to-Sky ----
-  { id: 'kai4', who: 'kai', title: 'Valley Trail Dash', desc: 'A Whistler bakery needs its sourdough at Green Lake. Bike the Valley Trail before it goes stale.', start: P(50.1160, -122.9535),
+  { id: 'kai4', who: 'kai', title: 'Valley Trail Dash', desc: 'Chapter 4. Jean-Luc\'s sourdough must reach Green Lake. Bike the Valley Trail before it goes stale.', start: P(50.1160, -122.9535),
     async run() {
-      await talk('Baker Jean-Luc', 'Kai! My sourdough must reach the Green Lake float-plane dock in seven minutes or it becomes… regular bread. Take a bike. Allez!', ['Oui chef!']);
+      await playScene('kai4');
       if (!player.vehicle || !['bike', 'scooter', 'motorbike'].includes(player.vehicle.type)) await goto({ x: player.x, z: player.z }, 'Grab a <b>bike</b> (there are some by the village)', { r: 1e6, vehicle: ['bike', 'scooter', 'motorbike'] });
       setDeadline(420);
+      await goto(P(50.1300, -122.9470), 'Pick up the <b>cultured butter</b> from Jean-Luc\'s farmer friend at Lost Lake Park', { r: 40 });
+      ui.toast('🧈 Butter acquired', 'The farmer says: "Tell Jean-Luc he still owes me a croissant from 2009."', 3000);
       await goto({ ...SPOTS.greenlake }, 'Deliver the sourdough to <b>Green Lake</b>', { r: 60 });
+      await playScene('kai4', 'end');
       reward(220, 1, 'The bread is still warm. A floatplane pilot weeps with joy.');
     } },
-  { id: 'bre4', who: 'brenda', title: 'The $14 Million Chalet', desc: 'Drive a tech billionaire from Whistler Village to a "cozy" lakefront chalet on Alta Lake.', start: P(50.1170, -122.9520),
+  { id: 'bre4', who: 'brenda', title: 'The $14 Million Chalet', desc: 'Chapter 4. Drive tech billionaire Skyler Voss from Whistler Village to a "cozy" lakefront chalet on Alta Lake.', start: P(50.1170, -122.9520),
     async run() {
-      await talk('Billionaire Skyler', 'I need a ski chalet. Something modest. 9 bedrooms, a hot tub, and a hot tub for the hot tub. Show me something on Alta Lake.', ['Right this way!']);
+      await playScene('bre4');
       setDeadline(300);
       await goto({ ...SPOTS.altalake }, 'Drive Skyler to the chalet on <b>Alta Lake</b>', { r: 150 });
-      const c = await talk('Skyler', "It's perfect. But will I actually use it? I'm only here two weekends a year.", ['Be honest: "Rent it out to locals."', 'Upsell: "Buy TWO, Skyler."']);
-      if (c === 0) reward(300, 4, 'Skyler rents it to ski instructors at a fair price. Whistler locals cheer.'); else reward(1400, -4, 'Skyler buys two. Both sit empty. You buy a slightly bigger boat.');
+      const c = await choose('Skyler Voss', "It's perfect. But will I actually use it? I'm only here two weekends a year.", [
+        { t: 'Be honest: "Rent it out to locals."', add: { 'bre.honest': 1 }, karma: 4 },
+        { t: 'Upsell: "Buy TWO, Skyler."', karma: -4 }]);
+      if (c === 0) reward(300, 0, 'Skyler rents it to ski instructors at a fair price. Whistler locals cheer.'); else reward(1400, 0, 'Skyler buys two. Both sit empty. You buy a slightly bigger boat.');
     } },
-  { id: 'dex4', who: 'dex', title: 'Powder Stunt Double', desc: "The star won't ski. You will. Shred 300 m of vertical on Whistler Mountain in 3 minutes for the movie.", start: P(50.0640, -122.9480),
+  { id: 'dex4', who: 'dex', title: 'Powder Stunt Double', desc: "Chapter 4. Brock Chiselton won't ski. You will. Shred 300 m of vertical on Whistler Mountain in 3 minutes.", start: P(50.0640, -122.9480),
     async run() {
-      await talk('Director Lars', "Dex, darling, the star \"pulled a hamstring\" (he's in the hot tub). Put on skis (K) or a board (B) and drop 300 metres. Cameras are rolling!", ['Action!']);
+      await playScene('dex4');
       setDeadline(180);
       let top = null;
       await waitFor(() => { if (G.t > active.deadline) return 'fail'; if (!player.board) { top = null; objective('Press <b>K</b> for skis or <b>B</b> for a snowboard'); return false; } if (top === null) top = player.y; const d = top - player.y; objective('Shred! Vertical: <b>' + Math.max(0, Math.round(d)) + '/300 m</b>'); return d >= 300 ? 'ok' : false; }).then(r => { if (r === 'fail') throw new Fail('Out of time! The star is back from the hot tub.'); });
-      reward(450, 0, "Perfect take. The poster has the star's face photoshopped onto your body.");
+      const c = await choose('Lars', 'Darling, that was MAGNIFICENT. Brock skied like a god. …That was Brock, yes?', [
+        { t: '"It was me, Lars. Brock can\'t ski."', add: { 'dex.truth': 1 }, set: { 'dex.brock': 'told' } },
+        { t: '"Absolutely Brock. What a legend."', set: { 'dex.brock': 'owed' }, say: ['🤫 Brock owes you one', 'He mouths "THANK YOU" from the hot tub.'] }]);
+      reward(450, 0, c === 0 ? 'Lars stares at you for a long time. Then writes something in his little book.' : "Perfect take. The poster has Brock's face photoshopped onto your body.");
     } },
-  { id: 'mei4', who: 'mei', title: 'Ghosts of Britannia Mine', desc: 'Something is moaning inside the old Britannia copper mine. Investigate. Bring your stick.', start: P(49.6215, -123.2010),
+  { id: 'mei4', who: 'mei', title: 'Ghosts of Britannia Mine', desc: 'Chapter 4. Something is moaning inside the old Britannia copper mine. Investigate. Bring your stick.', start: P(49.6215, -123.2010),
     async run() {
-      await talk('Mei', "Hey besties! We're at the Britannia Mine on the Sea-to-Sky. Old miners say you can still hear them at night… OK that was definitely a groan.", ['Roll camera']);
+      await playScene('mei4');
       const b = SPOTS.britannia; const ghosts = [];
       for (let i = 0; i < 8; i++) { const z = spawnZombie(b.x + R(-30, 30), b.z + R(-30, 30)); z.keep = true; z.cols.shirt = '#d4a017'; z.cols.pants = '#3a3a30'; ghosts.push(z); }
       await waitFor(() => { const left = ghosts.filter(g => g.state !== 'dead').length; objective('Defeat the mine "ghosts": <b>' + (8 - left) + '/8</b> (click to swing)'); setWaypoint(b.x, b.z); return left === 0 ? 'ok' : false; });
-      await talk('Museum volunteer Doug', "Ow! OW! We're the Britannia Mine zombie walk! It's a fundraiser! …The real one is still inside, though. We don't talk about him.", ['…nope. Leaving.']);
-      reward(400, 1, 'Episode title: "I FOUGHT 8 MINE GHOSTS (they were volunteers)". 2 million views.');
+      await talk('Museum volunteer Doug', "Ow! OW! We're the Britannia Mine zombie walk! It's a fundraiser! …The real one is still inside, though. We don't talk about him.", ['…']);
+      const c = await choose('Doug', 'Please don\'t film the tunnel. Some of those miners never came home. Their families still visit.', [
+        { t: 'Camera off. Donate to the fundraiser instead.', add: { 'mei.kind': 1 }, money: -40, karma: 3, say: ['💛 Doug', '"Thank you, kid. …Did you hear that? No. You didn\'t."'] },
+        { t: 'Sneak a shot of the tunnel', karma: -1, say: ['👻 …', 'Your footage shows a lantern swinging. Nobody is holding it.'] }]);
+      reward(400, 1, c === 0 ? 'Episode title: "I FOUGHT 8 MINE GHOSTS (they were volunteers, go donate)". 2 million views.' : 'Episode title: "REAL GHOST CAUGHT ON CAMERA?!" Jonah refuses to watch it.');
     } },
   // ---- Stage 3: YVR airport ----
-  { id: 'kai5', who: 'kai', title: 'Passport Panic', desc: 'Your roommate flew out of YVR without his passport. Of course he did. Get it to the terminal in 9 minutes.', start: P(49.2742, -123.1545),
+  { id: 'kai5', who: 'kai', title: 'Passport Panic', desc: 'Chapter 5. Tyler flew out of YVR without his passport. Of course he did. Get it to the terminal in 9 minutes.', start: P(49.2742, -123.1545),
     async run() {
-      await talk('Roommate Tyler (calling from the gate)', 'Bro. BRO. I left my passport on the couch. My flight to Cancún boards in 9 minutes. You\'re the fastest guy I know. Also I ate your leftovers.', ['Ugh. Fine.']);
+      await playScene('kai5');
       setDeadline(540);
+      await goto(P(49.2632, -123.1385), 'Ride toward YVR (via <b>Burrard & Broadway</b>)', { r: 40 });
+      await playScene('kai5', 'mid');
+      const thief = makeRunner('motorbike', player.x + 40, player.z + 40, 1.2);
+      if (thief) { say({ x: thief.x, z: thief.z, y: thief.y }, 'Ooh, a passport! Cancún, here I come!'); await chase(thief, 'Catch the <b>passport thief</b> on the motorbike!'); ui.toast('🛂 Passport recovered', 'The thief cries. He just wanted a vacation too.', 3000); }
       await goto(P(49.1952, -123.1770), 'Rush the passport to the <b>YVR main terminal</b>', { r: 70 });
-      reward(200, 1, 'Tyler makes the flight. He sends you a photo of a beach. Rude.');
+      const c = await choose('Tyler (at security)', 'You MADE it. You\'re a legend. I… don\'t deserve you. I\'m gonna replace the granola bar. I\'m gonna replace ALL the granola bars.', [
+        { t: '"Just come home in one piece, idiot." (hug)', add: { 'kai.heart': 1 }, karma: 1 },
+        { t: '"You\'re paying my rent for three months."', money: 150 }]);
+      reward(200, 1, c === 0 ? 'Tyler makes the flight. He sends you a photo of a beach captioned "for you bro 🥲".' : 'Tyler makes the flight. He Venmos you $150 with the memo "sorry about everything".');
     } },
-  { id: 'bre5', who: 'brenda', title: 'Sky-High Listings', desc: 'Show a client three West Vancouver mansions — from the air. Fly a Cessna from the YVR South Terminal over each one.', start: P(49.1874, -123.1715),
+  { id: 'bre5', who: 'brenda', title: 'Sky-High Listings', desc: 'Chapter 5. Show a client three West Vancouver mansions — from the air. Fly a Cessna from the YVR South Terminal over each one.', start: P(49.1874, -123.1715),
     async run() {
-      await talk('Brenda', 'My client only buys houses she can see from a plane. Normal. Take a Cessna from the South Terminal and fly over the three British Properties listings.', ['Ready for take-off']);
+      await playScene('bre5');
       if (player.vehicle?.type !== 'cessna') await goto({ x: player.x, z: player.z }, 'Get in a <b>Cessna</b> at the South Terminal (F)', { r: 1e6, vehicle: ['cessna'] });
       setDeadline(900);
       const homes = [[49.3550, -123.1450], [49.3480, -123.1750], [49.3620, -123.1900]];
-      for (let i = 0; i < 3; i++) await goto(P(...homes[i]), 'Fly over listing <b>' + (i + 1) + '/3</b> in West Vancouver', { r: 300, vehicle: ['cessna'] });
-      reward(900, -1, 'She buys all three. She will visit them once. By helicopter.');
+      for (let i = 0; i < 3; i++) {
+        await goto(P(...homes[i]), 'Fly over listing <b>' + (i + 1) + '/3</b> in West Vancouver', { r: 300, vehicle: ['cessna'] });
+        if (i === 1) {
+          await playScene('bre5', 'mid');
+          await choose('Zoe (on the phone)', 'Mom. Pull the listing. Please. Forty families live there. Mrs. Okoro taught me to ride a bike in that parking lot.', [
+            { t: '"I\'ll pull it, sweetheart."', add: { 'bre.honest': 1 }, set: { 'bre.zoe': 1 }, karma: 3, money: -200 },
+            { t: '"It\'s business, Zoe."', set: { 'bre.zoe': 0 }, karma: -2 }], { timed: 12 });
+        }
+      }
+      reward(900, -1, flag('bre.zoe') ? 'The client buys two. The co-op stays. Zoe texts you a single 💜.' : 'She buys all three. She will visit them once. By helicopter. Zoe stops answering.');
     } },
-  { id: 'dex5', who: 'dex', title: 'Red Carpet Arrival', desc: 'A Hollywood star lands at YVR. Pick them up at the terminal and get them to the Orpheum premiere in 11 minutes.', start: P(49.1952, -123.1770),
+  { id: 'dex5', who: 'dex', title: 'Red Carpet Arrival', desc: 'Chapter 5. Hollywood star Valentina Cruz lands at YVR. Get her to the Orpheum premiere in 11 minutes.', start: P(49.1952, -123.1770),
     async run() {
-      await talk('Star (sunglasses indoors)', 'Darling! I need to be at the Orpheum in eleven minutes. The red carpet waits for no one. Is this your car? It smells like donuts.', ['It\'s craft services, sir.']);
+      await playScene('dex5');
       if (!player.vehicle || player.vehicle.d.kind !== 'road') await goto({ x: player.x, z: player.z }, 'Get any <b>car</b> (F) — "borrow" one if you have to', { r: 1e6, vehicle: ['car', 'taxi', 'sports', 'suv', 'van', 'bus', 'motorbike'] });
       setDeadline(660);
+      await goto(P(49.2633, -123.1386), 'Drive Valentina up to <b>Broadway</b>', { r: 50 });
+      await playScene('dex5', 'mid');
+      await goto(P(49.2838, -123.1205), 'Stop at the <b>hot dog cart</b> (Burrard & Smithe)', { r: 30 });
+      ui.toast('🌭 Terimayo dog acquired', 'Valentina: "I have been to Paris. This is better. Do not tell Paris."', 3000);
       await goto(P(49.2801, -123.1206), 'Drive the star to the <b>Orpheum Theatre</b> on Granville Street', { r: 40 });
-      reward(500, 0, 'The star thanks you on the carpet. Cameras flash. They call you "Kevin".');
+      const c = await choose('Valentina Cruz', 'You\'re an actor, aren\'t you? I can tell. You drive like someone waiting for their close-up. What\'s your real name?', [
+        { t: '"Devinder. Devinder Sandhu."', add: { 'dex.truth': 1 }, say: ['⭐ Valentina', '"Devinder. That\'s a name that fits on a poster. Trust me."'] },
+        { t: '"Dex Sterling. You\'ve probably seen me."', say: ['⭐ Valentina', '"I have not. But I will remember the donuts."'] }]);
+      reward(500, 0, 'The star thanks you on the carpet. Cameras flash.' + (c === 0 ? ' She calls you "Devinder" in front of everyone.' : ' They call you "Kevin".'));
     } },
-  { id: 'mei5', who: 'mei', title: 'Flight 1313', desc: 'An empty plane arrived at YVR with no passengers. Just… groaning. Investigate the south apron.', start: P(49.1880, -123.1720),
+  { id: 'mei5', who: 'mei', title: 'Flight 1313', desc: 'Chapter 5. An empty plane arrived at YVR with no passengers. Just… groaning. Investigate the south apron.', start: P(49.1880, -123.1720),
     async run() {
-      await talk('Mei', 'Besties, a flight landed at YVR with NOBODY on it. Except, apparently, the zombies. This is fine. Get the stick.', ['Livestream: ON']);
+      await playScene('mei5');
       const c = P(49.1872, -123.1700), crew = [];
       for (let i = 0; i < 10; i++) { const z = spawnZombie(c.x + R(-40, 40), c.z + R(-40, 40)); z.keep = true; z.cols.shirt = '#1f4e8c'; crew.push(z); }
       await waitFor(() => { const left = crew.filter(g => g.state !== 'dead').length; objective('Stop the zombie flight crew: <b>' + (10 - left) + '/10</b>'); setWaypoint(c.x, c.z); return left === 0 ? 'ok' : false; });
-      await talk('Flight attendant (recovering)', 'Ugh… what happened? Last thing I remember, someone served the "mystery chicken" on the red-eye from Toronto…', ['Never eat the chicken.']);
-      reward(600, 2, 'Air Canuck gives you free flights for life. In the middle seat.');
+      await talk('Flight attendant (recovering)', 'Ugh… what happened? Last thing I remember, the sponsor sent cases of that red drink for the red-eye…', ['Where are the cases?']);
+      setDeadline(150);
+      await collect([{ x: c.x + 25, z: c.z - 15 }, { x: c.x - 30, z: c.z + 10 }, { x: c.x + 5, z: c.z + 35 }], 'box', 'Seize the <b>UNDEAD RED</b> cases before the cleaning crew drinks them');
+      reward(600, 2, 'Air Canuck gives you free flights for life. In the middle seat. Next to Jonah.');
     } },
   // ---- Stage 9: finales ----
-  { id: 'kai6', who: 'kai', title: 'The Wedding Cake', desc: 'FINALE: deliver a five-tier wedding cake by bike from Granville Island to the Stanley Park Pavilion. Bump into things more than twice and it\'s over.', start: P(49.2712, -123.1342),
+  { id: 'kai6', who: 'kai', title: 'The Wedding Cake', desc: 'FINALE: deliver Noor\'s five-tier wedding cake by bike from Granville Island to the Stanley Park Pavilion. Bump into things more than twice and it\'s over.', start: P(49.2712, -123.1342),
     async run() {
-      await talk('Very stressed bride', 'Kai, my baker\'s van broke down. You\'re the best bike courier in Vancouver. The cake is five tiers. Lemon-lavender. Do NOT bump into anything. The ceremony starts in seven minutes.', ['Gently. Got it.']);
+      await playScene('kai6');
       if (!player.vehicle || !['bike', 'scooter'].includes(player.vehicle.type)) await goto({ x: player.x, z: player.z }, 'Grab a <b>bike</b> (cake strapped to the back)', { r: 1e6, vehicle: ['bike', 'scooter'] });
       setDeadline(420); const b0 = player.stats.bumps || 0;
       const pav = P(49.2975, -123.1360);
+      let geeseT = false;
       await waitFor(() => {
         const bumps = (player.stats.bumps || 0) - b0; if (bumps > 2) return 'smash'; if (G.t > active.deadline) return 'fail';
+        if (!geeseT && dist(pav) < 700) { geeseT = true; ui.toast('🪿 HONK', 'The goose from Lost Lagoon. It remembers you. It wants the cake.', 3500); for (const a of animals) if (a.kind === 'goose' && Math.hypot(a.x - player.x, a.z - player.z) < 400) a.flock = { x: player.x, z: player.z }; }
         setWaypoint(pav.x, pav.z); objective('Deliver the cake to the <b>Stanley Park Pavilion</b><br>🎂 Cake health: <b>' + ['💯', '🙂', '😬'][bumps] + '</b> (' + (2 - bumps) + ' bumps left)');
         return dist(pav) < 25 ? 'ok' : false;
-      }).then(r => { if (r === 'smash') throw new Fail('The cake is now a pancake. The bride is crying. So are you.'); if (r === 'fail') throw new Fail('The ceremony started without cake!'); });
-      await talk('The bride', 'It\'s PERFECT! You\'re invited! Sit at table 9, next to my uncle who talks about crypto.', ['Congratulations! 🎉']);
-      reward(600, 3, '🏆 Kai\'s story complete! Best courier in Vancouver. The seawall knows your name.');
+      }).then(r => { if (r === 'smash') throw new Fail('The cake is now a pancake. Noor is crying. So are you.'); if (r === 'fail') throw new Fail('The ceremony started without cake!'); });
+      await playScene('kai6', 'end');
+      reward(600, 3, '🏆 Kai\'s story complete! ' + (flag('kai.heart', 0) >= 3 ? 'Saturdays at Nakamura Fish & Chips. The seawall on Sundays.' : 'Best courier in Vancouver. Steveston is just a bike ride away.'));
     } },
-  { id: 'bre6', who: 'brenda', title: 'Contract Chase', desc: 'FINALE: your arch-rival realtor Chad Huckster stole the signed contract for a $9 million penthouse. Chase down his sports car!', start: P(49.2745, -123.1210),
+  { id: 'bre6', who: 'brenda', title: 'Contract Chase', desc: 'FINALE: Chad Huckster stole the signed contract for a $9 million penthouse. Chase down his "Lambor-ghee-ni"!', start: P(49.2745, -123.1210),
     async run() {
-      await talk('Brenda', 'CHAD. HUCKSTER. He grabbed my signed contract and jumped in his Lamborghini-ish sports car! Get a car. Any car. That commission is MINE.', ['After him!']);
+      await playScene('bre6');
       if (!player.vehicle || player.vehicle.d.kind !== 'road') await goto({ x: player.x, z: player.z }, 'Get in any <b>car or motorbike</b> (F)', { r: 1e6, vehicle: ['car', 'taxi', 'sports', 'suv', 'van', 'motorbike', 'bus'] });
       const chad = makeRunner('sports', player.x + 60, player.z + 60, 1.4); if (!chad) throw new Fail('Chad vanished. Suspicious.');
       say({ x: chad.x, z: chad.z, y: chad.y }, 'Catch me if you can, Brenda!');
       setDeadline(240);
-      await chase(chad, 'Catch <b>Chad Huckster</b>\'s sports car!');
+      await chase(chad, 'Catch <b>Chad Huckster</b>\'s kit car!');
       await talk('Chad Huckster', 'Fine! FINE! Here\'s your contract. You know you have a 400-bus-bench advantage, Brenda.', ['400 and counting, Chad.']);
-      reward(1500, 1, '🏆 Brenda\'s story complete! Vancouver\'s #1 realtor. Your face is now on 500 bus benches.');
+      await playScene('bre6', 'end');
+      const c = await choose('Brenda', 'The contract is in your hand. Skyler\'s $9 M penthouse… or the co-op board wants an honest realtor to help them buy their building. At cost.', [
+        { t: 'Help Zoe\'s co-op. "Honest Brenda Realty."', set: { 'bre.ending': 'honest' }, karma: 5 },
+        { t: 'Close the penthouse deal. Bench #500.', set: { 'bre.ending': 'bench' }, money: 2000 }]);
+      reward(1500, 1, c === 0 ? '🏆 Brenda\'s story complete! Your new bus bench says "Honest Brenda. No, really." Zoe helped pick the photo.' : '🏆 Brenda\'s story complete! Vancouver\'s #1 realtor. 500 bus benches. A very quiet penthouse.');
     } },
   { id: 'dex6', who: 'dex', title: 'The Poster Shoot', desc: 'FINALE: your first starring role! Photograph four Vancouver landmarks for the movie poster, then get to the premiere at the Orpheum.', start: P(49.2836, -123.1066),
     async run() {
-      await talk('Director Lars', 'Dex, darling, you got the LEAD. The poster needs Vancouver: Lions Gate, Science World, Canada Place, Harbour Centre. Snap them all with P, then come to the Orpheum. Fifteen minutes!', ['I was born for this.']);
+      await playScene('dex6');
       setDeadline(900);
       await photos([
         { name: 'Lions Gate Bridge', near: near(SPOTS.lionsgate, 300), pos: () => SPOTS.lionsgate },
@@ -358,22 +460,41 @@ export const MISSIONS = [
         { name: 'Canada Place', near: near(SPOTS.canada, 200), pos: () => SPOTS.canada },
         { name: 'Harbour Centre', near: near(SPOTS.harbour, 200), pos: () => SPOTS.harbour },
       ], 'Photograph landmarks for the poster');
+      await choose('Lars (on the phone)', 'Darling, the printer needs the name for the poster. Last chance. Which name?', [
+        { t: '"Devinder Sandhu."', set: { 'dex.name': 'real' } },
+        { t: '"Dex Sterling."', set: { 'dex.name': 'stage' } }], { timed: 15, def: flag('dex.truth', 0) >= 3 ? 0 : 1 });
       await goto(P(49.2801, -123.1206), 'Get to the premiere at the <b>Orpheum</b>', { r: 40 });
+      await playScene('dex6', 'end');
       reward(1200, 1, '🏆 Dex\'s story complete! Standing ovation. Your name is finally in the credits. Spelled right!');
     } },
   { id: 'mei6', who: 'mei', title: 'The Last Stream', desc: 'FINALE: the zombies have reached downtown. Hold the line at Waterfront Station, live, for the whole internet.', start: P(49.2846, -123.1130),
     async run() {
-      await talk('Mei', 'Besties… this is it. The zombies followed me downtown. Two million of you are watching. Waterfront Station is where it ends. Stick ready. Go Canucks.', ['GO LIVE']);
+      await playScene('mei6');
       G.hour = 22; const c = P(49.2857, -123.1116), horde = [];
       for (let i = 0; i < 20; i++) { const a = Math.random() * 6.28, r = 20 + Math.random() * 50; const z = spawnZombie(c.x + Math.cos(a) * r, c.z + Math.sin(a) * r); z.keep = true; z.speed = 1.6; horde.push(z); }
       await waitFor(() => { const left = horde.filter(z => z.state !== 'dead').length; objective('Hold the line at <b>Waterfront Station</b>: <b>' + (20 - left) + '/20</b> zombies stopped'); setWaypoint(c.x, c.z); return left === 0 ? 'ok' : false; });
-      await talk('Mei (to camera)', 'We… did it. Chat is going absolutely feral. Thank you to my 312 original subscribers. And to my sponsor, Raincouver Umbrellas. Use code MEI for 10% off.', ['Signing off. 💜']);
-      reward(1500, 2, '🏆 Mei\'s story complete! 10 million subscribers. The zombies have their own fan page now.');
+      const d = await choose('Mei (to camera)', 'The donations counter says $48,000. Chat is screaming. Jonah is crying. What do you do with it?', [
+        { t: 'Donate it: Playland staff + the food bank', set: { 'mei.donate': 1 }, karma: 5 },
+        { t: 'Keep it. You earned it.', money: 3000 }]);
+      await playScene('mei6', 'end');
+      reward(1500, 2, '🏆 Mei\'s story complete! 10 million subscribers.' + (d === 0 ? ' Playland names a ride after you: "Mei-hem".' : ' The zombies have their own fan page now.'));
     } },
 ];
 
 // ---------- side jobs (anyone) ----------
 export const SIDE = [
+  { id: 'drone_race', title: 'Drone Ring Race', desc: 'Fly an FPV racing drone through 8 glowing rings over Spanish Banks in under 75 s.', start: () => (() => { const k = _drones.KIOSKS?.(); return k ? k[1] : null; })(),
+    async run() { await talk('Race marshal Tasha', 'Eight rings, one lap, 75 seconds. Under 45 and you set the track record. Mind the gulls, they don\'t follow the racing line.', ['Spin up the props']); const r = await droneJob('race', objective); if (!r.ok) throw new Fail(r.why || 'The job fell apart'); } },
+  { id: 'drone_deliver', title: 'Rooftop Drop', desc: 'Fly a parcel on the Pelican Hauler to a yellow pad on a nearby rooftop and land gently.', start: () => _drones.SHOP?.(),
+    async run() { await talk('Hover & Out manager', 'A customer ordered artisanal kombucha to their rooftop deck. Don\'t ask why. Land it soft: crashes dent the box.', ['Spin up the props']); const r = await droneJob('deliver', objective); if (!r.ok) throw new Fail(r.why || 'The job fell apart'); } },
+  { id: 'drone_photohunt', title: 'Aerial Photo Hunt', desc: 'Take aerial photos of 3 landmarks from 25 m+ up for the Georgia Straight.', start: () => (() => { const k = _drones.KIOSKS?.(); return k ? k[0] : null; })(),
+    async run() { await talk('Photo editor Raj', 'I need three aerials by deadline. Get above them, frame them, press P. The nearest three on my list, go!', ['Spin up the props']); const r = await droneJob('photohunt', objective); if (!r.ok) throw new Fail(r.why || 'The job fell apart'); } },
+  { id: 'drone_rescue', title: 'North Shore Rescue: Drone Search', desc: 'A hiker is lost off-trail near Grouse. Search the forest with a camera drone.', start: () => (() => { const k = _drones.KIOSKS?.(); return k ? k[3] : null; })(),
+    async run() { await talk('NSR volunteer Marta', 'We got a call: a hiker went off-trail, phone dying. Their last ping was near here. Fly a search pattern and look for the flashing light.', ['Spin up the props']); const r = await droneJob('rescue', objective); if (!r.ok) throw new Fail(r.why || 'The job fell apart'); } },
+  { id: 'drone_wildlife', title: 'Wildlife Drone Survey', desc: 'Photograph 3 wild animals without spooking them (stay 15 m away, 12 m up).', start: () => (() => { const k = _drones.KIOSKS?.(); return k ? k[4] : null; })(),
+    async run() { await talk('Biologist Dr. Okafor', 'We count animals from the air, but drones stress them out. Keep your distance and height. Three clean photos, please.', ['Spin up the props']); const r = await droneJob('wildlife', objective); if (!r.ok) throw new Fail(r.why || 'The job fell apart'); } },
+  { id: 'drone_film', title: 'Film Shoot Aerials', desc: 'A film crew needs 20 s of orbit footage of the set: 25–60 m out, 12–45 m up.', start: () => (() => { const k = _drones.KIOSKS?.(); return k ? k[2] : null; })(),
+    async run() { await talk('Director Fran', 'Hollywood North needs a sweeping hero shot! Orbit the set, nice and smooth. Twenty seconds of usable footage.', ['Spin up the props']); const r = await droneJob('film', objective); if (!r.ok) throw new Fail(r.why || 'The job fell apart'); } },
   { id: 'chill', title: 'Dude, Chill', desc: 'Sit on the bench at Dude Chilling Park and do absolutely nothing for 15 seconds.', start: () => SPOTS.dude.bench,
     async run() {
       await talk('A very relaxed dude', 'Duuude. This park is literally named after chilling. Sit on that bench. Don\'t move. Don\'t check your phone. Just… be.', ['Maximum chill']);
@@ -736,6 +857,21 @@ export const SIDE = [
 
 // ---------- secrets / easter eggs ----------
 export const SECRETS = [
+  ['droneup', 'First Flight', 'Your first drone launch. The neighbour\'s cat is already suspicious.'],
+  ['droneowner', 'Drone Owner', 'You bought a drone. Pilot certificate: definitely pending.'],
+  ['droneflyer', 'Frequent Flyer', '2 km flown by drone.'],
+  ['dronecrash', 'Crash Test Pilot', 'Five drone crashes. The tape budget is enormous.'],
+  ['dronefine', 'Transport Canadoh', 'Fined for flying where you shouldn\'t.'],
+  ['dronephoto', 'Aerial Artist', 'Ten drone photos.'],
+  ['dronerace', 'Ring Master', 'Spanish Banks ring race under 45 s.'],
+  ['dronedelivery', 'Special Delivery', 'A parcel delivered to a rooftop by drone.'],
+  ['dronelandmarks', 'Bird\'s-Eye Vancouver', 'Three landmarks shot from the air.'],
+  ['dronerescue', 'Eye in the Sky', 'Found a lost hiker with a drone.'],
+  ['dronewild', 'Leave No Trace', 'A wildlife survey without spooking a single animal.'],
+  ['dronefilm', 'That\'s a Wrap', 'Shot aerials for a film crew.'],
+  ['eagleattack', 'Talon Show', 'A bald eagle went after your drone.'],
+  ['droneufo', 'Unidentified Flying Object', 'Caught a UFO on your drone camera.'],
+  ['jumbotron', 'Big Screen Debut', 'Your drone made the BC Place jumbotron.'],
   ['dude', 'Dude Chilling Park', 'The sign started as an art prank. The city loved it so much they made it official.'],
   ['steamclock', 'Gastown Steam Clock', '*toot toot* It whistles every 15 minutes. Everyone films it. Every time.'],
   ['gassyjack', 'Gassy Jack', 'Gastown is named after this guy, a famously talkative saloon owner. Respect.'],
@@ -804,7 +940,7 @@ export const SECRETS = [
   ['shipbridge', 'On the Bridge', 'You stood on the bridge of a cargo ship. Ships waiting in English Bay for a berth can sit at anchor for days or even weeks.'],
   ['shipcat', 'The Ship\'s Cat', 'You met Bosun, the ship\'s cat. Sailors have kept cats aboard for thousands of years to keep rats out of the cargo.'],
   ['pilotrun', 'Pilot Boat', 'You delivered a marine pilot to a freighter. Every big ship entering Burrard Inlet must carry a local BC coast pilot under the Lions Gate Bridge.'],
-  ['kitspool', 'Saltwater Laps', 'You swam in Kitsilano Pool: 137 m of heated saltwater right on Kits Beach, Canada\'s longest pool, open since 1931.'],
+  ['kitspool', 'Saltwater Laps','You swam in Kitsilano Pool: 137 m of heated saltwater right on Kits Beach, Canada\'s longest pool, open since 1931.'],
   ['polarbear', 'Polar Bear', 'You charged into English Bay with the Polar Bear Swim. Vancouverites have done it every New Year\'s Day since 1920, often in costume, with thousands of people.'],
   ['leafpile', 'Crunch Time', 'You crashed through a pile of fall leaves. Vancouver\'s maples, oaks and chestnuts drop millions of leaves every October, and every kid knows what they\'re for.'],
   ['chandelier', 'The Spinning Chandelier', 'You stood under the giant crystal chandelier hanging beneath the Granville Bridge, right beside Vancouver House, the tower that starts as a triangle and ends as a rectangle. A few times a day it drops, lights up and spins.'],
@@ -852,6 +988,10 @@ export const SECRETS = [
   ['nightmarket', 'Night Market', 'You found the Richmond Night Market. Your diet did not survive.'],
   ['lifesaver', 'Lifesaver', 'You reversed an overdose with naloxone. Somebody gets to see tomorrow because of you.'],
   ['newfriend', 'New Friend', 'You made a friend on Hastings Street. Kindness is free.'],
+  ['bestie', 'Bestie', 'A total stranger is now your friend. Conversation is a superpower.'],
+  ['nemesis', 'Nemesis', 'You made someone so mad they declared you their rival. Oops.'],
+  ['weirdo', 'Played Along', 'You met one of the city\'s truly strange people and went along with it all the way.'],
+  ['cabregular', 'Regular', 'A taxi driver remembered you and saved the best story for you.'],
   ['cruise', 'Cruise Season', 'A giant cruise ship docked at Canada Place, bound for Alaska.'],
   ['raccoons', 'Trash Pandas', 'You met a raccoon family on their night shift.'],
   ['coyote', 'City Coyote', 'A coyote trotted past you in the middle of the city.'],
@@ -891,6 +1031,9 @@ export const SECRETS = [
   ['localhero', 'Local Hero', 'You read 5 community posts: events, meetups and workshops posted by real people.'],
   ['sharedpost', 'Somebody Sent You', 'You opened a shared link to a community poster.'],
   ['photobomb', 'Photobomb!', 'You walked into a wedding photo shoot in the Quarry Garden. You are in their album forever.'],
+  ['vdmaze', 'Heart of the Maze', 'You reached the sundial in the middle of the VanDusen hedge maze.'],
+  ['vdlights', 'Festival of Lights', 'You walked through VanDusen Garden while the winter Festival of Lights was on.'],
+  ['vdturtle', 'Shell Shocked', 'You spotted the turtles sunning on a log in Livingstone Lake.'],
   ['lawnbowls', 'Bowled Over', 'You beat a club member at lawn bowls.'],
   ['pingpong', 'Ping Pong Wizard', 'You won a game of park ping pong.'],
   ['bowling', 'Strike a Pose', 'You beat a league regular at the bowling alley.'],
@@ -1007,6 +1150,8 @@ export const SECRETS = [
   ['wolverine', 'Ghost of the Mountains', 'You saw a wolverine: most hikers never do.'],
   ['aurora', 'Northern Lights', 'The aurora danced over the mountains.'],
   ['shootingstar', 'Make a Wish', 'You saw a shooting star.'],
+  ['iss', 'Wave at the Astronauts', 'You watched the International Space Station fly over.'],
+  ['starlinktrain', 'Not a UFO', 'You saw a train of new satellites cross the sky.'],
   ['meteorshower', 'Meteor Shower', 'You watched a real annual meteor shower.'],
   ['fireball', 'Fireball!', 'A huge meteor lit up the whole sky.'],
   ['comet', 'Comet Hunter', 'A comet with a long tail appeared in the night sky.'],
@@ -1057,7 +1202,7 @@ export async function startMission(m) {
   for (const s of startMarkers) s.b.visible = false;
   try {
     await m.run();
-    state.done.add(m.id); state.last = { id: m.id, ok: true };
+    state.done.add(m.id); state.last = { id: m.id, ok: true }; afterChapter(m.id);
   } catch (e) {
     state.last = { id: m.id, ok: false, reason: e?.message || String(e) };
     if (e instanceof Fail) { sfx.fail(); ui.toast('❌ Mission failed', e.message, 3500); } else { console.error(e); ui.toast('❌ Mission failed', 'Something went wrong', 3000); }
@@ -1072,6 +1217,7 @@ export function cancelMission() { if (!active) return; checks.forEach(c => c.res
 let promptFor = null, lastGun = -1, lastWhistle = -1;
 export function updateMissions(dt) {
   updateShops();
+  updateStory(dt, !!active || gigActive());   // phone calls between story chapters
   for (const c of [...checks]) { const r = c.fn(dt); if (r) { checks.delete(c); c.res(r); } }
   if (active) {
     const tl = timeLeft();
@@ -1082,7 +1228,7 @@ export function updateMissions(dt) {
 
   // mission start prompts
   promptFor = null;
-  if (!active && !G.dialogOpen) for (const s of startMarkers) {
+  if (!active && !G.dialogOpen && !cutsceneOn()) for (const s of startMarkers) {
     if (state.done.has(s.m.id)) continue;
     if (dist(s.p) < 6) { promptFor = s; break; }
   }
@@ -1106,6 +1252,7 @@ export function updateMissions(dt) {
   if (!prompt) prompt = portPrompt(player);   // the port: the stowaway container (port.js)
   if (!prompt) prompt = liftPrompt(player);
   if (!prompt) prompt = transitPrompt(player);
+  if (!prompt) prompt = dronePrompt(player);   // drones.js: drone shop, rental kiosks, J = launch your own
   if (!prompt) prompt = gunPrompt(player);   // guns.js: downed animals, hidden finds, gun shop + range desk
   if (!prompt) prompt = alpinePrompt(player);   // Garibaldi / Joffre: day-use pass board, whiskeyjacks (alpine.js)
   if (!prompt) prompt = faunaPrompt(player);   // wildlife: make noise at a bear, watch an animal, eat ripe berries (fauna.js / flora.js)

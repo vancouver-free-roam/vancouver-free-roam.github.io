@@ -1,6 +1,6 @@
 // City: real OpenStreetMap streets (with bridges), buildings with windows, collisions, city trees, business signs.
 import * as THREE from 'three';
-import { G, scene, camera, clamp, smooth, hash2, inPoly, std, canvasTex, toXZ, farCull } from './core.js';
+import { G, scene, camera, clamp, smooth, hash2, inPoly, std, canvasTex, toXZ, farCull, yieldNow } from './core.js';
 import { setColliders } from './colliders.js';
 import { heightAt, groundY, townDensity, maskAt, makeTreeChunks, TREE_GEOS, TREE_MATS, isWater, isSnow, setForestFilter, SNOW_U, PARK_GLSL } from './terrain.js';
 
@@ -1161,7 +1161,7 @@ function roadsInside(p, cnt, cx, cz, x0, z0, x1, z1, max = 3) {   // drivable gr
 }
 export const elevStations = [];   // raised SkyTrain stations over a street (drawn by buildElevStations: glass box on the guideway)
 const BT = 600;   // building tile size (m)
-function buildBuildings(progress) {
+async function buildBuildings(progress) {
   for (const r of M.rails) {
     if (r.t !== 1 || r.tu) continue;
     for (let i = 0; i < r.p.length; i += 2) { const x = r.p[i], z = r.p[i + 1], y = railY(x, z, null); if (y !== null && y - heightAt(x, z) > 4) elevRail.addBox(x, z, x, z, { x, z, y }); }
@@ -1170,9 +1170,9 @@ function buildBuildings(progress) {
   const col = new THREE.Color(), tmp = new THREE.Vector2();
   let n = 0;
   for (const b of M.blds) {
-    if (++n % 4000 === 0) progress(`Raising buildings… ${n.toLocaleString()} / ${M.blds.length.toLocaleString()}`, 0.35 + 0.35 * n / M.blds.length);
+    if (++n % 4000 === 0) await progress(`Raising buildings… ${n.toLocaleString()} / ${M.blds.length.toLocaleString()}`, 0.35 + 0.35 * n / M.blds.length);
     let p = b.p, cnt = p.length / 2; if (cnt < 3) continue;
-    if (b.n >= 0 && /Science World|World of Science|Bloedel Floral Conservatory/i.test(M.names[b.n])) continue;   // replaced by the custom dome
+    if (b.n >= 0 && /Science World|World of Science|Bloedel Floral Conservatory|^VanDusen Botanical Garden Visitor Centre$/i.test(M.names[b.n])) continue;   // replaced by the custom dome
     let cx = 0, cz = 0, gmin = 1e9, gsum = 0;
     for (let i = 0; i < cnt; i++) { cx += p[i * 2]; cz += p[i * 2 + 1]; const g = heightAt(p[i * 2], p[i * 2 + 1]); gmin = Math.min(gmin, g); gsum += g; }
     cx /= cnt; cz /= cnt;
@@ -1566,7 +1566,7 @@ export function nearestRoad(x, z, rad = 40, filter = () => true) {
 
 // ---------- trees in parks and forests ----------
 const PALMS = (() => { const [x, z] = toXZ(49.2860, -123.1420); return { x, z }; })();   // English Bay / Davie: the palm trees
-function buildCityTrees(progress) {
+async function buildCityTrees(progress) {
   const list = [];
   // land: the city mask inside the city, and anything that isn't water outside it (Burnaby, the North Shore, Richmond, Victoria…)
   const onLand = (x, z) => { const m = maskAt(x, z); return m === 1 || (m === -1 && !isWater(x, z) && heightAt(x, z) > 0.5); };
@@ -1602,7 +1602,9 @@ function buildCityTrees(progress) {
     if (roadGap(x, z, 0, false).worst < 0.6 || buildingAt(x, z) || !onLand(x, z)) return null;   // trunk must be off the street
     return [x, z];
   };
+  let tY = performance.now();
   for (let i = 0; i < M.trees.length; i += 2) {
+    if (performance.now() - tY > 40) { await yieldNow(); tY = performance.now(); }
     if (!onLand(M.trees[i], M.trees[i + 1])) continue;
     const s = 2.3 + Math.random() * 1.9, roll = Math.random(), palmZone = Math.hypot(M.trees[i] - PALMS.x, M.trees[i + 1] - PALMS.z) < 900;
     const k = palmZone && roll < 0.08 ? 6 : roll < 0.18 ? 3 : roll < 0.32 ? 4 : roll < 0.5 ? 5 : 1;   // cherry, columnar, broad, palm, or the usual
@@ -1616,11 +1618,12 @@ function buildCityTrees(progress) {
     const have = new Set(), key = (x, z) => Math.floor(x / 7) * 100003 + Math.floor(z / 7);
     for (const t of list) have.add(key(t.x, t.z));
     const near = (x, z) => { const i = Math.floor(x / 7), j = Math.floor(z / 7); for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) if (have.has((i + a) * 100003 + j + b)) return true; return false; };
-    M.roads.forEach((r, ri) => {
-      if (!hasWalk(r) || r.t < 3 || r.t > 5) return;
+    for (let ri = 0; ri < M.roads.length; ri++) { const r = M.roads[ri];
+      if (performance.now() - tY > 40) { await yieldNow(); tY = performance.now(); }   // pause now and then (loading stays responsive)
+      if (!hasWalk(r) || r.t < 3 || r.t > 5) continue;
       const h0 = hash2(ri, 77), h1 = hash2(77, ri);
-      if (h0 < 0.12) return;   // some streets have no trees
-      if (r.rg && townDensity(NX(r.p[0]), NZ(r.p[0])) < 0.004) return;   // out of town
+      if (h0 < 0.12) continue;   // some streets have no trees
+      if (r.rg && townDensity(NX(r.p[0]), NZ(r.p[0])) < 0.004) continue;   // out of town
       // (mature boulevard trees: most older Vancouver streets have big canopies, taller than the houses)
       const k = h1 < 0.22 ? 3 : h1 < 0.6 ? 1 : h1 < 0.75 ? 4 : 5, s0 = (k === 3 ? 2.4 : 2.6) + hash2(ri, 5) * 2.0, off = r.w / 2 + 2.6 + 1.0, step = (r.rg ? 14 : 11) + hash2(5, ri) * 5;
       for (let i = 1; i < r.p.length; i++) {
@@ -1635,10 +1638,11 @@ function buildCityTrees(progress) {
           list.push({ x, z, y: heightAt(x, z), s, h: s * (k === 4 ? 4.4 : k === 5 ? 2.8 : k === 3 ? 2.4 : 3.3), k, r: hash2(x, z) * 6 });
         }
       }
-    });
+    }
     TT.push(performance.now());
     // back-yard trees: about half the houses have one (or two) in the yard: on the North Shore often a big fir or cedar
     for (const b of M.blds) {
+      if (performance.now() - tY > 40) { await yieldNow(); tY = performance.now(); }
       if (!(b.t === 1 || b.t === 0) || b.h > 12) continue;
       const p = b.p; let cx = 0, cz = 0, rr = 0; for (let i = 0; i < p.length; i += 2) { cx += p[i]; cz += p[i + 1]; } cx /= p.length / 2; cz /= p.length / 2;
       for (let i = 0; i < p.length; i += 2) rr = Math.max(rr, Math.hypot(p[i] - cx, p[i + 1] - cz)); if (rr > 16 || rr < 4) continue;
@@ -1655,6 +1659,7 @@ function buildCityTrees(progress) {
   }
   TT.push(performance.now());
   for (const a of M.areas) {
+    if (performance.now() - tY > 40) { await yieldNow(); tY = performance.now(); }
     if (!['wood', 'park', 'cemetery', 'golf'].includes(a.k) || a.line) continue;
     let x0 = 1e9, z0 = 1e9, x1 = -1e9, z1 = -1e9;
     for (let i = 0; i < a.p.length; i += 2) { x0 = Math.min(x0, a.p[i]); x1 = Math.max(x1, a.p[i]); z0 = Math.min(z0, a.p[i + 1]); z1 = Math.max(z1, a.p[i + 1]); }
@@ -1670,7 +1675,7 @@ function buildCityTrees(progress) {
       list.push({ x, z, y: heightAt(x, z) - 0.2, s, h: con ? s * (wood ? 6 + Math.random() * 1.5 : 5) : s * 3.1, k: con ? [0, 0, 7, 7, 8][Math.floor(Math.random() * 5)] : (() => { const q = Math.random(); return q < 0.08 ? 3 : q < 0.3 ? 5 : q < 0.4 ? 4 : 1; })(), r: Math.random() * 6 });
     }
   }
-  progress(`Planting ${list.length.toLocaleString()} trees…`, 0.78);
+  await progress(`Planting ${list.length.toLocaleString()} trees…`, 0.78, 'treechunks');
   TT.push(performance.now()); makeTreeChunks(list, TREE_GEOS, TREE_MATS); TT.push(performance.now());
   setColliders('trees', list.map(t => ({ x: t.x, z: t.z, r: t.k === 0 || t.k === 7 || t.k === 8 ? 0.45 : 0.3, top: t.y + t.h * 0.5, brk: t.h < 11 ? 12 : t.h < 16 ? 19 : undefined, kind: 'tip', refs: t.refs, base: t.y })));   // small street trees snap if you hit them fast
 }
@@ -1797,12 +1802,12 @@ export function updateSigns(px, pz, dt) {
 }
 export const findPoi = re => pois.find(p => re.test(p.name));
 
-export function initCity(progress) {
+export async function initCity(progress) {   // async: pauses between steps so the page stays responsive
   const T = [performance.now()], tick = () => T.push(performance.now()); window.__city = T;
-  progress('Connecting the streets…', 0.25); buildGraph(); tick();
+  await progress('Connecting the streets…', 0.25, 'graph'); buildGraph(); tick();
   setForestFilter((x, z) => { for (const e of roadGrid.near(x, z, 12, _r)) { const r = M.roads[e.r], ax = NX(e.a), az = NZ(e.a), dx = NX(e.b) - ax, dz = NZ(e.b) - az, L2 = dx * dx + dz * dz || 1, t = clamp(((x - ax) * dx + (z - az) * dz) / L2, 0, 1); if (Math.hypot(x - ax - dx * t, z - az - dz * t) < r.w / 2 + 6) return false; } return !buildingAt(x, z); });
-  progress('Paving the roads and bridges…', 0.3); buildRoads(); tick(); buildRails(); tick();
-  buildBuildings(progress); tick();
-  progress('Planting trees…', 0.75); buildCityTrees(progress); tick();
-  initSigns(); tick();
+  await progress('Paving the roads and bridges…', 0.3, 'roads'); buildRoads(); tick(); await progress('Laying the SkyTrain track…', 0.33, 'rails'); buildRails(); tick();
+  await progress('Raising buildings…', 0.35, 'buildings'); await buildBuildings(progress); tick();
+  await progress('Planting trees…', 0.72, 'trees'); await buildCityTrees(progress); tick();
+  await progress('Putting up street signs…', 0.8, 'signs'); initSigns(); tick();
 }

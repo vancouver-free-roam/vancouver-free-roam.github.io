@@ -8,7 +8,8 @@ import { ALPINE } from './alpinedata.js';
 import { portFlat } from './portflat.js';   // Centerm + Vanterm container terminals: level fill (port.js)
 
 // ---------- elevation data ----------
-const decode = D => { const s = atob(D.b64); const u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); D.arr = new Int16Array(u.buffer); return D; };
+const decode = D => { if (D.arr) { delete D.b64; return D; }   // the online copy hands over ready Int16Arrays (data/*.bin)
+  const s = atob(D.b64); delete D.b64; const u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); D.arr = new Int16Array(u.buffer); return D; };
 const D = decode(window.DEM), D2 = decode(window.DEM2), D3 = window.DEM3 ? decode(window.DEM3) : null, D4 = window.DEM4 ? decode(window.DEM4) : null;   // D4: Victoria, 20 m   // D3: far world, 300 m   // D: Vancouver + North Shore (20 m), D2: Sea-to-Sky to Whistler (50 m)
 function sampleDem(D, x, z) {
   const fx = (x - D.x0) / D.step, fz = (z - D.z0) / D.step;
@@ -155,7 +156,8 @@ for (const a of window.MAP.areas) {
   if (a.k !== 'water' || a.line) continue;
   const p = a.p; let x0 = 1e9, z0 = 1e9, x1 = -1e9, z1 = -1e9, ar = 0;
   for (let i = 0, j = p.length - 2; i < p.length; j = i, i += 2) { x0 = Math.min(x0, p[i]); x1 = Math.max(x1, p[i]); z0 = Math.min(z0, p[i + 1]); z1 = Math.max(z1, p[i + 1]); ar += (p[j] - p[i]) * (p[j + 1] + p[i + 1]); }
-  if (x1 < CITY.x0 || x0 > CITY.x1 || z1 < CITY.z0 || z0 > CITY.z1) continue;
+  const vd = x0 > -1300 && x1 < -580 && z0 > 4600 && z1 < 5010;   // VanDusen Garden's lakes (south of the CITY rect; vandusen.js)
+  if (!vd && (x1 < CITY.x0 || x0 > CITY.x1 || z1 < CITY.z0 || z0 > CITY.z1)) continue;
   ar = Math.abs(ar / 2);
   const hs = []; for (let i = 0; i < p.length; i += 2) { const j = (i + 2) % p.length, L2 = Math.hypot(p[j] - p[i], p[j + 1] - p[i + 1]); for (let t = 0; t < L2; t += 4) hs.push(demRaw(p[i] + (p[j] - p[i]) * t / L2, p[i + 1] + (p[j + 1] - p[i + 1]) * t / L2)); }
   hs.sort((u, v) => u - v); const rim = hs.length ? hs[Math.floor(hs.length * 0.2)] : 0;
@@ -441,17 +443,17 @@ function treeShade(g, R, s) {   // darker, cooler ground under the street trees
 // ---------- ground texture for the city ----------
 const AREA_COL = { park: '#6c9850', grass: '#7a9c58', wood: '#3a3a24', pitch: '#4f9a45', playground: '#c4a479', golf: '#7fb062', beach: '#c2ac84', cemetery: '#6d8f55', industrial: '#8d8a83', rail: '#7d776c', pier: '#9b968c', aero: '#8a8a8a', rock: '#8c8a84' };
 export let groundCanvas = null;
-function paintGround() {
+async function paintGround(progress) {
   const TW = 4096, TH = Math.round(4096 * (CITY.z1 - CITY.z0) / (CITY.x1 - CITY.x0));
   const c = document.createElement('canvas'); c.width = TW; c.height = TH; const g = c.getContext('2d');
   const img = g.createImageData(TW, TH), d = img.data, sx = (CITY.x1 - CITY.x0) / TW, dens = densityGrid(CITY), lc = [0, 0, 0];
-  for (let j = 0; j < TH; j++) for (let i = 0; i < TW; i++) {
+  for (let j = 0; j < TH; j++) { if (j % 384 === 383) await progress(null, 0.07, 'paint'); for (let i = 0; i < TW; i++) {   // pauses every 384 rows (load stays responsive)
     const x = CITY.x0 + i * sx, z = CITY.z0 + j * sx, m = maskAt(x, z), k = (j * TW + i) * 4;
     const n = hash2(i, j) * 0.5 + vnoise(x * 0.02, z * 0.02) * 0.5;
     if (m === 0 || m === 2) { d[k] = 70 + n * 20; d[k + 1] = 80 + n * 20; d[k + 2] = 65 + n * 15; }
     else { landColor(x, z, n, dens(x, z), lc); d[k] = lc[0]; d[k + 1] = lc[1]; d[k + 2] = lc[2]; }
     d[k + 3] = 255;
-  }
+  } }
   g.putImageData(img, 0, 0);
   const s = TW / (CITY.x1 - CITY.x0), P = (x, z) => [(x - CITY.x0) * s, (z - CITY.z0) * s];
   const order = ['industrial', 'rail', 'aero', 'grass', 'cemetery', 'golf', 'park', 'wood', 'beach', 'rock', 'pitch', 'playground', 'pier'];
@@ -465,12 +467,17 @@ function paintGround() {
   treeShade(g, CITY, s);
   // ambient occlusion on the ground (2026-11-22): a soft dark band hugging every building, so lawns and yards are shaded
   // where they meet a wall instead of glowing right up to it (one blurred stroke of all the outlines: fast)
-  { const path = new Path2D(); let nb = 0;
-    for (const b of window.MAP.blds) { const p = b.p; if (p[0] < CITY.x0 || p[0] > CITY.x1 || p[1] < CITY.z0 || p[1] > CITY.z1) continue; for (let i = 0; i < p.length; i += 2) { const X = (p[i] - CITY.x0) * s, Z = (p[i + 1] - CITY.z0) * s; i ? path.lineTo(X, Z) : path.moveTo(X, Z); } path.closePath(); nb++; }
-    g.save(); g.filter = 'blur(1.6px)'; g.strokeStyle = 'rgba(18,20,16,0.34)'; g.lineWidth = 2.2; g.lineJoin = 'round'; g.stroke(path); g.restore(); }
+  // (2026-12-03, load speed) The outlines go onto a separate layer in batches of 400 buildings, opaque, then that layer is blurred
+  // and laid over at 34%: the same picture as one blurred 34% stroke of all outlines (checked: 0.01% difference), but one
+  // giant Path2D of ~40k outlines took 9.5 s to build in Chrome (it slows down as the path grows); this takes ~0.9 s.
+  { const L = document.createElement('canvas'); L.width = TW; L.height = TH; const lg = L.getContext('2d');
+    lg.strokeStyle = 'rgb(18,20,16)'; lg.lineWidth = 2.2; lg.lineJoin = 'round'; let nb = 0; lg.beginPath();
+    for (const b of window.MAP.blds) { const p = b.p; if (p[0] < CITY.x0 || p[0] > CITY.x1 || p[1] < CITY.z0 || p[1] > CITY.z1) continue; for (let i = 0; i < p.length; i += 2) { const X = (p[i] - CITY.x0) * s, Z = (p[i + 1] - CITY.z0) * s; i ? lg.lineTo(X, Z) : lg.moveTo(X, Z); } lg.closePath(); if (++nb % 400 === 0) { lg.stroke(); lg.beginPath(); } }
+    lg.stroke();
+    g.save(); g.filter = 'blur(1.6px)'; g.globalAlpha = 0.34; g.drawImage(L, 0, 0); g.restore(); L.width = L.height = 1; }
   // grass texture speckle on green areas
-  g.globalAlpha = 0.08;
-  for (let i = 0; i < 200000; i++) { g.fillStyle = Math.random() < 0.5 ? '#000' : '#fff'; g.fillRect(Math.random() * TW, Math.random() * TH, 2, 2); }
+  g.globalAlpha = 0.08;   // batched: 2 colours, 1,000 squares per fill (was 200,000 separate fillRect calls)
+  for (const col of ['#000', '#fff']) { g.fillStyle = col; for (let b = 0; b < 100; b++) { g.beginPath(); for (let i = 0; i < 1000; i++) g.rect(Math.random() * TW, Math.random() * TH, 2, 2); g.fill(); } }
   g.globalAlpha = 1;
   groundCanvas = c;
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = renderer.capabilities.getMaxAnisotropy();
@@ -579,17 +586,22 @@ function alpineColor(x, h, z, ny, n, c) {
 export const SKI_RUNS = [];
 export let glacialMat = null;
 export let waterMat = null;
-export function initTerrain(progress) {
-  progress('Reading the coastline…', 0.08);
+export async function initTerrain(progress) {   // async: it pauses between steps (await progress) so the page never freezes for long while loading
+  await progress('Reading the coastline…', 0.04, 'mask');
   buildMask();
-  progress('Painting parks and beaches…', 0.14);
-  const tex = paintGround();
+  await progress('Painting parks and beaches…', 0.07, 'paint');
+  const tex = await paintGround(progress);
+  await progress('Shaping the city ground…', 0.1, 'cityground');
   // city: 10 m grid with the painted ground texture
   gridMesh(CITY.x0, CITY.z0, CITY.x1, CITY.z1, 10, meshHeightAt, null, CITY, addSnowShader(new THREE.MeshStandardMaterial({ map: tex, roughness: 0.95, envMapIntensity: 0.35 }), 'city'));
   // mountains + Sea-to-Sky: tiles that get more detailed when you're close
+  await progress('Raising the mountains…', 0.12, 'chunks');
   initChunks();
+  await progress('Raising the mountains…', 0.14, 'detail');
   buildDetailPatches();
+  await progress('Drawing the far coast…', 0.16, 'far');
   buildFar();
+  await progress('Filling the sea and lakes…', 0.18, 'water');
   for (const l of lakes) {
     const sh = new THREE.Shape(); for (let i = 0; i < l.p.length; i += 2) i ? sh.lineTo(l.p[i], -l.p[i + 1]) : sh.moveTo(l.p[i], -l.p[i + 1]);
     const m = new THREE.Mesh(new THREE.ShapeGeometry(sh).rotateX(-Math.PI / 2), null); m.position.y = l.y; m.receiveShadow = true; l.mesh = m;
