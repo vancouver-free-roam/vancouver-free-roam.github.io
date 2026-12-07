@@ -12,6 +12,7 @@ import { G, scene, camera, clamp, smooth, sunDir, moonDir, moonInfo, ECLIPSE, AS
 import { maskAt, heightAt } from './terrain.js';
 import { ui } from './ui.js';
 import { discover } from './missions.js';
+import { updateStarSky, hooks, SKY } from './starsky.js';
 
 const { D2R } = ASTRO, R = 335000;
 const dark = p => maskAt(p.x, p.z) === -1 && heightAt(p.x, p.z) > -1;   // away from the painted city (its lights wash out faint things)
@@ -21,72 +22,27 @@ const vecRaDec = (ra, dec, out) => ASTRO.eqVec(ra, dec, out);
 function eclVec(lam, bet, out) { const [ra, dec] = ASTRO.eclToEq(lam, bet); return vecRaDec(ra, dec, out); }
 const glowTex = canvasTex(64, 64, (c, w, h) => { const g = c.createRadialGradient(32, 32, 0, 32, 32, 32); g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(0.25, 'rgba(255,255,255,0.55)'); g.addColorStop(1, 'rgba(255,255,255,0)'); c.fillStyle = g; c.fillRect(0, 0, w, h); }, false);
 
-// ---------- planets (JPL "approximate positions of the planets", elements at J2000 + rates per century) ----------
-const EL = {   // a, e, I, L, long. perihelion, long. node | rates
-  mercury: [0.38709927, 0.20563593, 7.00497902, 252.25032350, 77.45779628, 48.33076593, 0.00000037, 0.00001906, -0.00594749, 149472.67411175, 0.16047689, -0.12534081],
-  venus: [0.72333566, 0.00677672, 3.39467605, 181.97909950, 131.60246718, 76.67984255, 0.00000390, -0.00004107, -0.00078890, 58517.81538729, 0.00268329, -0.27769418],
-  earth: [1.00000261, 0.01671123, -0.00001531, 100.46457166, 102.93768193, 0, 0.00000562, -0.00004392, -0.01294668, 35999.37244981, 0.32327364, 0],
-  mars: [1.52371034, 0.09339410, 1.84969142, -4.55343205, -23.94362959, 49.55953891, 0.00001847, 0.00007882, -0.00813131, 19140.30268499, 0.44441088, -0.29257343],
-  jupiter: [5.20288700, 0.04838624, 1.30439695, 34.39644051, 14.72847983, 100.47390909, -0.00011607, -0.00013253, -0.00183714, 3034.74612775, 0.21252668, 0.20469106],
-  saturn: [9.53667594, 0.05386179, 2.48599187, 49.95424423, 92.59887831, 113.66242448, -0.00125060, -0.00050991, 0.00193609, 1222.49362201, -0.41897216, -0.28867794],
-};
-function helio(k, T) {
-  const e0 = EL[k], a = e0[0] + e0[6] * T, e = e0[1] + e0[7] * T, I = (e0[2] + e0[8] * T) * D2R, L = e0[3] + e0[9] * T, wb = e0[4] + e0[10] * T, Om = (e0[5] + e0[11] * T) * D2R;
-  const w = wb * D2R - Om; let M = ((L - wb) % 360) * D2R, E = M + e * Math.sin(M);
-  for (let i = 0; i < 6; i++) E -= (E - e * Math.sin(E) - M) / (1 - e * Math.cos(E));
-  const xp = a * (Math.cos(E) - e), yp = a * Math.sqrt(1 - e * e) * Math.sin(E), cw = Math.cos(w), sw = Math.sin(w), cO = Math.cos(Om), sO = Math.sin(Om), cI = Math.cos(I), sI = Math.sin(I);
-  return [(cw * cO - sw * sO * cI) * xp + (-sw * cO - cw * sO * cI) * yp, (cw * sO + sw * cO * cI) * xp + (-sw * sO + cw * cO * cI) * yp, sw * sI * xp + cw * sI * yp];
-}
-const PLANETS = [['mercury', '#d8d0c4', 0.1, 'Mercury'], ['venus', '#fff6dc', -4.2, 'Venus'], ['mars', '#ff9a5c', 0.6, 'Mars'], ['jupiter', '#fff0d0', -2.3, 'Jupiter'], ['saturn', '#ffe6a8', 0.6, 'Saturn']].map(([k, col, mag, name]) => ({ k, col, mag, name, dir: new THREE.Vector3(), r: 1 }));
+// ---------- planets: astro.js (JPL elements + light time, precessed to the date; magnitudes from Mallama & Hilton) ----------
+const PLANETS = [['mercury', '#d8d0c4', 'Mercury'], ['venus', '#fff6dc', 'Venus'], ['mars', '#ff9a5c', 'Mars'], ['jupiter', '#fff0d0', 'Jupiter'], ['saturn', '#ffe6a8', 'Saturn']].map(([k, col, name]) => ({ k, col, name, dir: new THREE.Vector3(), r: 1, m: 0, vis: 0 }));
 const planetPts = new THREE.Points(new THREE.BufferGeometry(), new THREE.PointsMaterial({ size: 4, sizeAttenuation: false, vertexColors: true, transparent: true, depthWrite: false, fog: false, map: glowTex, blending: THREE.AdditiveBlending }));
 planetPts.geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(15), 3)); planetPts.geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(15), 3));
 planetPts.frustumCulled = false; planetPts.renderOrder = -1;
 let planetT = -1;
 function updatePlanets() {
-  const d = ASTRO.astro.d, T = d / 36525;
-  if (Math.abs(d - planetT) > 0.02) {   // (they barely move: refresh every half hour of game time)
-    planetT = d; const E = helio('earth', T);
-    for (const p of PLANETS) { const h = helio(p.k, T), x = h[0] - E[0], y = h[1] - E[1], z = h[2] - E[2]; p.r = Math.hypot(x, y, z); eclVec(Math.atan2(y, x), Math.asin(z / p.r), p.dir); p.hr = Math.hypot(...h); }
-  }
-  const pos = planetPts.geometry.attributes.position, col = planetPts.geometry.attributes.color, c = new THREE.Color(), cl = 1 - 0.95 * (G.cloud || 0);
+  const d = ASTRO.astro.d, AST = ASTRO.AST;
+  if (Math.abs(d - planetT) > 0.01) { planetT = d; for (const p of PLANETS) { const q = AST.planet(p.k, d); p.r = q.r; p.hr = q.hr; p.m = AST.planetMag(p.k, q.r, q.hr, q.ph); p.j = q.v; } }
+  const pos = planetPts.geometry.attributes.position, col = planetPts.geometry.attributes.color, c = new THREE.Color(), lim = SKY.lim;
   PLANETS.forEach((p, i) => {
+    p.dir.set(...p.j).applyMatrix4(ASTRO.astro.j2k).normalize(); ASTRO.refractVec(p.dir);
     pos.setXYZ(i, camera.position.x + p.dir.x * R, camera.position.y + p.dir.y * R, camera.position.z + p.dir.z * R);
-    const mag = p.k === 'mars' ? 1.6 - 1.7 * clamp(1.5 - p.r, -0.3, 1.0) : p.mag;   // Mars brightens a lot near opposition
-    const vis = smooth(mag < -1 ? 0.12 : 0.35, mag < -1 ? 0.45 : 0.75, G.night ?? 0) * cl * (p.dir.y > -0.02 ? 1 : 0);
-    const k = clamp(1.3 - mag * 0.25, 0.3, 1.6) * vis; c.set(p.col); col.setXYZ(i, c.r * k, c.g * k, c.b * k);
+    const s = Math.max(p.dir.y, 0), ext = 0.3 * (1 / (s + 0.025 * Math.exp(-11 * s)) - 1), m = p.m + ext;   // dimmer near the horizon
+    p.vis = clamp((lim + 1.5 - m) / 1.5, 0, 1) * (1 - 0.95 * (G.cloud || 0)) * (p.dir.y > -0.01 ? 1 : 0);
+    const k = clamp(1.3 - m * 0.25, 0.3, 1.8) * p.vis; c.set(p.col); col.setXYZ(i, c.r * k, c.g * k, c.b * k);
   });
   pos.needsUpdate = col.needsUpdate = true;
   planetPts.material.size = 5.5;
 }
-
-// ---------- the Milky Way: ~16,000 faint points along the galactic plane ----------
-const milky = (() => {
-  const P = [], C = []; let seed = 11; const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
-  const gauss = () => { let s = 0; for (let i = 0; i < 4; i++) s += rnd(); return (s - 2) / 0.58; };
-  const G2 = [], C2 = [];   // + a soft haze layer of big faint glows, so the band reads as a glow, not as dots
-  for (let n = 0; n < 30000; n++) {
-    const l = rnd() * Math.PI * 2, ld = ((l / D2R) + 360) % 360, toC = Math.cos(l) * 0.5 + 0.5;   // denser + wider toward the galactic centre (Sagittarius)
-    const b = gauss() * (4 + 9 * toC * toC) * D2R * (0.6 + 0.4 * rnd());
-    if (ld > 15 && ld < 70 && Math.abs(b) < 2.5 * D2R && rnd() < 0.8) continue;   // the Great Rift: dust clouds split the band (Cygnus → Aquila)
-    if (rnd() > 0.35 + 0.65 * toC) continue;
-    const xg = Math.cos(b) * Math.cos(l), yg = Math.cos(b) * Math.sin(l), zg = Math.sin(b);
-    const x = -0.0548755604 * xg + 0.4941094279 * yg - 0.8676661490 * zg, y = -0.8734370902 * xg - 0.4448296300 * yg - 0.1980763734 * zg, z = -0.4838350155 * xg + 0.7469822445 * yg + 0.4559837762 * zg;
-    if (n % 5 === 0) { G2.push(x * 346000, y * 346000, z * 346000); const q = 0.007 + 0.013 * toC; C2.push(q * 0.95, q * 0.92, q); continue; }
-    P.push(x * 345000, y * 345000, z * 345000); const k = 0.1 + 0.16 * rnd() + 0.14 * toC; C.push(k * 0.95, k * 0.93, k);
-  }
-  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(C, 3));
-  const m = new THREE.Points(g, new THREE.PointsMaterial({ size: 1.5, sizeAttenuation: false, vertexColors: true, transparent: true, opacity: 0, depthWrite: false, fog: false, blending: THREE.AdditiveBlending }));
-  const g2 = new THREE.BufferGeometry(); g2.setAttribute('position', new THREE.Float32BufferAttribute(G2, 3)); g2.setAttribute('color', new THREE.Float32BufferAttribute(C2, 3));
-  const haze = new THREE.Points(g2, new THREE.PointsMaterial({ size: 80, sizeAttenuation: false, map: glowTex, vertexColors: true, transparent: true, opacity: 0, depthWrite: false, fog: false, blending: THREE.AdditiveBlending }));
-  haze.frustumCulled = false; m.add(haze); m.userData.haze = haze;
-  m.matrixAutoUpdate = false; m.frustumCulled = false; m.renderOrder = -2; return m;
-})();
-function updateMilky(pl) {
-  milky.matrix.copy(ASTRO.astro.eq2scene).setPosition(camera.position); milky.matrixWorldNeedsUpdate = true;
-  const moonWash = moonDir.y > 0 ? moonInfo.lit * 0.75 : 0;
-  const a = smooth(0.75, 0.97, G.night ?? 0) * (1 - (G.cloud || 0)) * (dark(pl) ? 0.95 : 0.22) * (1 - moonWash);
-  milky.material.opacity = a; milky.userData.haze.material.opacity = a; milky.visible = a > 0.01;
-}
+hooks.planets = () => PLANETS; hooks.toast = (a, b, ms) => ui.toast(a, b, ms); hooks.discover = id => discover(id);
 
 // ---------- shooting stars, meteor showers, fireballs ----------
 const SHOWERS = [   // peak day of year, RA h, Dec °, peak "mean seconds between meteors" in the game
@@ -178,8 +134,8 @@ function updateEclipses() {
   const tgt = EX.extra === 'new' ? smooth(0.035, 0.012, dNew) : EX.extra === 'full' ? smooth(0.035, 0.012, dFull) : 0;
   ECLIPSE.nudge += (tgt - ECLIPSE.nudge) * 0.05;
   // solar: the moon seen from Vancouver (topocentric: ~1° parallax matters) against the sun
-  _topo.copy(moonDir).multiplyScalar(60.3).sub(_up).normalize();
-  const sep = angle(_topo, sunDir), rs = 0.267, rm = 0.274;
+  _topo.copy(moonDir);   // (core.js moonDir is already topocentric)
+  const sep = angle(_topo, sunDir), rs = 0.2666 / ASTRO.AST.sun(ASTRO.astro.d).R, rm = moonInfo.semi || 0.259;   // real apparent radii
   const cov = sunDir.y > -0.02 ? clamp((rs + rm - sep) / (2 * rs), 0, 1) : 0;
   ECLIPSE.sun = cov;
   if (EX.extra === 'new' && dNew < 0.06) { eclVec(0, Math.PI / 2, _eclN); const perp = (_topo.x - sunDir.x) * _eclN.x + (_topo.y - sunDir.y) * _eclN.y + (_topo.z - sunDir.z) * _eclN.z; ECLIPSE.bOff = clamp(ECLIPSE.bOff - perp * 0.25, -0.04, 0.04); } else ECLIPSE.bOff *= 0.95;
@@ -195,8 +151,8 @@ function updateEclipses() {
 
 let built = false;
 export function updateSkyEvents(dt, pl) {
-  if (!built) { built = true; scene.add(planetPts, milky, metLines, fireGlow, comet, silh, corona); }
-  updatePlanets(); updateMilky(pl); updateMeteors(dt, pl); updateComet(); updateEclipses();
+  if (!built) { built = true; scene.add(planetPts, metLines, fireGlow, comet, silh, corona); }
+  updateStarSky(dt, dark(pl), pl); updatePlanets(); updateMeteors(dt, pl); updateComet(); updateEclipses();
   const bright = PLANETS.filter(p => p.dir.y > 0.1 && (p.k === 'venus' || p.k === 'jupiter')); if (bright.length && (G.night ?? 0) > 0.5 && (G.cloud || 0) < 0.3 && dark(pl)) once('planets', '🪐 Planet spotting', `That bright "star" that doesn’t twinkle is ${bright[0].name}. ${bright[0].k === 'venus' ? 'Venus is the brightest thing in the sky after the sun and moon.' : 'Jupiter: binoculars would show its four big moons in a row.'}`, 7000);
 }
 export const _sky = { PLANETS, SHOWERS, COMET, EX, meteors, activeShower, spawnMeteor };

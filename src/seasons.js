@@ -27,6 +27,7 @@ export function setSeason(s, { quiet = false, manual = false } = {}) {
   // the calendar date drives the real sun/moon/star positions (core.js): today's date in the real season, otherwise mid-season
   const today = Math.floor((Date.now() - Date.UTC(new Date().getFullYear(), 0, 1)) / 864e5) + 1;
   G.doy = s === realSeason() ? today : { spring: 110, summer: 201, fall: 293, winter: 20 }[s];
+  if (G.year == null || s === realSeason()) G.year = new Date().getFullYear();   // the sky (astro.js) uses the real calendar year too
   G.season = s; G.sunRise = P.rise; G.dayLen = P.len; G.sunPeak = P.peak; G.snowLine = P.snow;
   SNOW_U.city.value = P.city;
   recolorTrees();
@@ -98,7 +99,7 @@ export function initSeasons() { buildProps(); setSeason(realSeason(), { quiet: t
 let lastOverride = null;
 export function updateSeasons(dt, pl) {
   // a new day every time the clock passes midnight; seasons change every 2 days when on Auto
-  if (S.lastHour > 20 && G.hour < 4) { S.days++; G.doy = (G.doy ?? 200) % 365 + 1; if (S.auto && S.days % 2 === 0) setSeason(nextSeason()); }
+  if (S.lastHour > 20 && G.hour < 4) { S.days++; G.year = G.year ?? new Date().getFullYear(); G.doy = (G.doy ?? 200) + 1; if (G.doy > ((G.year % 4 === 0 && G.year % 100 !== 0) || G.year % 400 === 0 ? 366 : 365)) { G.doy = 1; G.year++; } if (S.auto && S.days % 2 === 0) setSeason(nextSeason()); }
   S.lastHour = G.hour;
   // ski missions turn on the snow cannons if it's not snowy enough
   SNOW_U.line.value = snowLine();

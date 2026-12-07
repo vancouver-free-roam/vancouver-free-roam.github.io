@@ -1,6 +1,7 @@
 // Core: renderer, scene, sky + sun + time of day, input, shared helpers.
 import * as THREE from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
+import * as AST from './astro.js';
 
 export const G = {
   t: 0, dt: 0, hour: 15.5, night: 0, paused: true,
@@ -111,28 +112,30 @@ scene.add(sun, sun.target);
 
 // ---------- real astronomy for Vancouver (49.28 N, 123.12 W) ----------
 // The game date is G.doy (day of year, 2026; set by the season) and G.hour (local clock time, with daylight saving).
-const D2R = Math.PI / 180, LAT = 49.283 * D2R, LON = -123.12, OBL = 23.439 * D2R;
-const astro = { lst: 0, d: 0, eq2scene: new THREE.Matrix4() };
+// (2026-12-06: maths moved to astro.js and checked against JPL Horizons, see tools/skycheck.mjs: real year + Vancouver DST rules,
+//  precession, a better moon with parallax (topocentric) and real size, light time for planets, refraction near the horizon)
+const D2R = AST.D2R, LAT = AST.LAT;
+const astro = { lst: 0, d: 0, eq2scene: new THREE.Matrix4(), j2k: new THREE.Matrix4(), pd: -1e9 };   // j2k: J2000 catalogue coordinates → scene (precession included)
+const _prec = new THREE.Matrix4();
 function astroUpdate() {
-  const doy = G.doy ?? 200, dst = doy >= 68 && doy < 306 ? 7 : 8;   // PDT (UTC-7) from early March to early November, else PST (UTC-8)
-  const ut = G.hour + dst;                                             // hours UT (may spill into the next day, which is fine)
-  astro.d = (Date.UTC(2026, 0, 1) - Date.UTC(2000, 0, 1, 12)) / 864e5 + (doy - 1) + ut / 24;   // days since J2000.0
-  astro.lst = ((280.46061837 + 360.98564736629 * astro.d + LON) % 360) * D2R;
-  // equatorial (x: RA 0h, z: celestial north pole) -> scene (x: east, y: up, z: south)
+  const y = G.year ?? new Date().getFullYear();
+  astro.d = AST.dayNumber(y, G.doy ?? 200, G.hour); astro.lst = AST.lst(astro.d);
+  // equatorial of date (x: RA 0h, z: celestial north pole) -> scene (x: east, y: up, z: south)
   const cL = Math.cos(astro.lst), sL = Math.sin(astro.lst), cP = Math.cos(LAT), sP = Math.sin(LAT);
-  // hour-angle frame: xh = cL x + sL y, yh = -sL x + cL y, zh = z;  scene = (yh, cP xh + sP zh, sP xh - cP zh)
   astro.eq2scene.set(-sL, cL, 0, 0, cP * cL, cP * sL, sP, 0, sP * cL, sP * sL, -cP, 0, 0, 0, 0, 1);
+  if (Math.abs(astro.d - astro.pd) > 1) { astro.pd = astro.d; const P = AST.precession(astro.d); _prec.set(P[0], P[1], P[2], 0, P[3], P[4], P[5], 0, P[6], P[7], P[8], 0, 0, 0, 0, 1); }
+  astro.j2k.multiplyMatrices(astro.eq2scene, _prec);
 }
 function eqVec(ra, dec, out) { return out.set(Math.cos(dec) * Math.cos(ra), Math.cos(dec) * Math.sin(ra), Math.sin(dec)).applyMatrix4(astro.eq2scene).normalize(); }
-function eclToEq(lam, bet) { const x = Math.cos(bet) * Math.cos(lam), y = Math.cos(bet) * Math.sin(lam) * Math.cos(OBL) - Math.sin(bet) * Math.sin(OBL), z = Math.cos(bet) * Math.sin(lam) * Math.sin(OBL) + Math.sin(bet) * Math.cos(OBL); return [Math.atan2(y, x), Math.asin(z)]; }
-function sunEcl(d) { const L = 280.460 + 0.9856474 * d, g = (357.528 + 0.9856003 * d) * D2R; return (L + 1.915 * Math.sin(g) + 0.020 * Math.sin(2 * g)) * D2R; }
-function moonEcl(d) { const L = 218.316 + 13.176396 * d, Mm = (134.963 + 13.064993 * d) * D2R, F = (93.272 + 13.229350 * d) * D2R, Ms = (357.529 + 0.98560028 * d) * D2R, De = (297.85 + 12.190749 * d) * D2R;
-  return [(L + 6.289 * Math.sin(Mm) + 1.274 * Math.sin(2 * De - Mm) + 0.658 * Math.sin(2 * De) - 0.186 * Math.sin(Ms)) * D2R, 5.128 * Math.sin(F) * D2R]; }
-export const moonDir = new THREE.Vector3(); export const moonInfo = { phase: 0, lit: 0, waxing: true };
+const eclToEq = (lam, bet) => AST.eclToEq(lam, bet, AST.obliquity(astro.d));
+const sunEcl = AST.sunEcl;
+function moonEcl(d) { const m = AST.moon(d); return [m.lam, m.bet]; }
+function refractVec(v) { const h = Math.asin(clamp(v.y, -1, 1)); if (h < -0.04) return v; const h2 = AST.refract(h), k = Math.cos(h2) / Math.max(1e-6, Math.cos(h)); v.x *= k; v.z *= k; v.y = Math.sin(h2); return v.normalize(); }
+export const moonDir = new THREE.Vector3(); export const moonInfo = { phase: 0, lit: 0, waxing: true, semi: 0.259, chi: 0 };   // moonDir is TOPOCENTRIC (as seen from Vancouver); semi = apparent radius in degrees
 // eclipses + the night-sky module (skyevents.js): `nudge` 0..1 pulls the moon onto the ecliptic (a rare extra eclipse at a new/full moon),
 // `sun` 0..1 = how much of the sun the moon covers (darkens the day), `moon` 0..1 = how deep the moon is in Earth's shadow (red)
 export const ECLIPSE = { nudge: 0, bOff: 0, sun: 0, moon: 0, pen: 0 };   // bOff: extra solar eclipses aim the moon so it lines up as seen from Vancouver (parallax)
-export const ASTRO = { astro, eqVec, eclToEq, sunEcl, moonEcl, D2R, get moon() { return moon; }, get stars() { return starGroups; } };
+export const ASTRO = { astro, eqVec, eclToEq, sunEcl, moonEcl, D2R, AST, refractVec, get moon() { return moon; }, get stars() { return starGroups; } };
 // sunrise / sunset / noon height for the current date (the World tab and seasons use these)
 let riseDoy = -1;
 function computeDayTimes() {
@@ -140,32 +143,33 @@ function computeDayTimes() {
   for (let h = 0; h < 24; h += 0.05) { G.hour = h; astroUpdate(); const [ra, dec] = eclToEq(sunEcl(astro.d), 0); eqVec(ra, dec, v); const el = Math.asin(v.y) / D2R; if (el > peak) peak = el; if (el > -0.83 && rise === null) rise = h; if (rise !== null && el < -0.83 && set === null && h > rise) set = h; }
   G.hour = save; G.sunRise = rise ?? 6; G.dayLen = (set ?? 18) - G.sunRise; G.sunPeak = peak;
 }
-// the night sky: real bright stars (RA hours, Dec degrees, magnitude, colour) + a field of faint ones
-const BRIGHT = [[6.75,-16.72,-1.46],[14.26,19.18,-0.05,'#ffd2a1'],[18.62,38.78,0.03],[5.28,46.0,0.08,'#fff4d6'],[5.24,-8.2,0.13,'#cfe0ff'],[7.66,5.22,0.34],[5.92,7.41,0.5,'#ffb27a'],[19.85,8.87,0.77],[4.6,16.51,0.85,'#ffc28a'],[16.49,-26.43,1.06,'#ff9a7a'],[13.42,-11.16,1.04,'#d6e4ff'],[7.76,28.03,1.14,'#ffe0b0'],[22.96,-29.62,1.16],[20.69,45.28,1.25],[10.14,11.97,1.35],[7.58,31.89,1.58],[5.42,6.35,1.64],[5.44,28.6,1.65],[5.6,-1.2,1.69],[5.68,-1.94,1.74],[5.53,-0.3,2.23],[5.8,-9.67,2.07],[12.9,55.96,1.77],[11.06,61.75,1.79,'#ffe2b0'],[11.03,56.38,2.37],[11.9,53.69,2.44],[12.26,57.03,3.31],[13.4,54.93,2.23],[13.79,49.31,1.86],[2.53,89.26,1.98],[14.85,74.16,2.08,'#ffd0a0'],[0.68,56.54,2.24,'#ffd8a8'],[0.15,59.15,2.28],[0.95,60.72,2.15],[1.43,60.24,2.68],[1.91,63.67,3.35],[3.41,49.86,1.79],[3.14,40.96,2.1],[2.12,23.46,2.0],[0.14,29.09,2.06],[23.08,15.2,2.49],[23.06,28.08,2.42],[0.22,15.18,2.83],[11.82,14.57,2.14],[10.33,19.84,2.08],[19.51,27.96,3.05],[20.37,40.26,2.23],[17.94,51.49,2.23],[17.58,12.56,2.07],[15.58,26.71,2.23],[18.92,-26.3,2.05],[18.4,-34.38,1.85],[6.98,-28.97,1.5],[7.14,-26.39,1.83],[6.38,-17.96,1.98],[6.63,16.4,1.93],[6.0,44.95,1.9],[0.73,-17.99,2.04],[3.79,24.1,2.87],[3.75,24.37,3.7],[3.82,23.95,3.6],[3.77,24.05,4.1]];
-const STAR_R = 340000, starGroups = [];
-{ const mk = (size) => { const g = new THREE.BufferGeometry(), m = new THREE.PointsMaterial({ size, sizeAttenuation: false, vertexColors: true, transparent: true, opacity: 0, depthWrite: false, fog: false }); const p = new THREE.Points(g, m); p.matrixAutoUpdate = false; p.frustumCulled = false; p.renderOrder = -1; scene.add(p); starGroups.push(p); return { pos: [], col: [], p }; };
-  const sets = [mk(3.6), mk(2.6), mk(1.7)], c = new THREE.Color();
-  const put = (ra, dec, mag, col) => { const s = sets[mag < 1 ? 0 : mag < 2.6 ? 1 : 2], v = [Math.cos(dec) * Math.cos(ra), Math.cos(dec) * Math.sin(ra), Math.sin(dec)]; s.pos.push(v[0] * STAR_R, v[1] * STAR_R, v[2] * STAR_R); c.set(col || '#ffffff'); const k = Math.min(1, 1.25 - mag * 0.12); s.col.push(c.r * k, c.g * k, c.b * k); };
-  for (const [h, d, mag, col] of BRIGHT) put(h * 15 * D2R, d * D2R, mag, col);
-  let seed = 7; const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
-  for (let i = 0; i < 2600; i++) { const z = rnd() * 2 - 1, ra = rnd() * Math.PI * 2; put(ra, Math.asin(z), 3.2 + rnd() * 2.4, rnd() < 0.15 ? '#ffe4c4' : rnd() < 0.15 ? '#d6e4ff' : null); }
-  for (const s of sets) { s.p.geometry.setAttribute('position', new THREE.Float32BufferAttribute(s.pos, 3)); s.p.geometry.setAttribute('color', new THREE.Float32BufferAttribute(s.col, 3)); }
-}
+// the stars, constellations, deep-sky objects and satellites live in starsky.js (a real 8,900-star catalogue)
+const starGroups = [];
 // the moon: a disc whose lit part matches the real phase
 const moonCanvas = document.createElement('canvas'); moonCanvas.width = moonCanvas.height = 128;
 const moonTex = new THREE.CanvasTexture(moonCanvas); moonTex.colorSpace = THREE.SRGBColorSpace;
 const moon = new THREE.Sprite(new THREE.SpriteMaterial({ map: moonTex, transparent: true, depthWrite: false, fog: false })); moon.scale.setScalar(10500); moon.renderOrder = -1; scene.add(moon);
-let drawnPhase = -1;
-function drawMoon(lit, waxing) {
+let drawnPhase = -1, drawnChi = 9, drawnLib = 0;
+// Drawn with lunar north up and the sky's east on the LEFT (as you see it facing south); updateSky turns the sprite so north
+// points to the real celestial north. The lit part faces the real sun (bright-limb angle chi); maria shift with libration.
+const MARIA = [[-0.50, -0.05, 0.36, 0.33], [-0.18, -0.33, 0.24, 0.3], [0.17, -0.33, 0.17, 0.28], [0.3, -0.1, 0.2, 0.3], [0.62, -0.25, 0.13, 0.3],
+  [0.5, 0.17, 0.15, 0.27], [0.27, 0.28, 0.11, 0.22], [-0.2, 0.38, 0.16, 0.26], [-0.43, 0.34, 0.13, 0.22], [0.05, 0.05, 0.08, 0.2], [-0.02, -0.66, 0.24, 0.16]];   // [x, y, r, darkness]: Procellarum, Imbrium, Serenitatis, Tranquillitatis, Crisium, Fecunditatis, Nectaris, Nubium, Humorum, Vaporum/Sinus Medii, Frigoris
+function drawMoon(lit, chi, lib = { l: 0, b: 0 }) {
   const c = moonCanvas.getContext('2d'), R = 60, cx = 64, cy = 64; c.clearRect(0, 0, 128, 128);
-  c.fillStyle = 'rgba(40,46,60,0.35)'; c.beginPath(); c.arc(cx, cy, R, 0, 6.29); c.fill();   // the dark side, faintly
-  c.save(); c.beginPath(); c.arc(cx, cy, R, 0, 6.29); c.clip(); c.fillStyle = '#f2efe6';
-  // lit region: half-disc on the sunward side + an ellipse (terminator) that grows/shrinks with the phase
-  const side = waxing ? 1 : -1, k = 1 - 2 * lit;   // k: +1 new … -1 full
-  c.beginPath(); c.arc(cx, cy, R, -Math.PI / 2, Math.PI / 2, side < 0); c.ellipse(cx, cy, Math.abs(k) * R, R, 0, Math.PI / 2, -Math.PI / 2, (k > 0) === (side > 0)); c.fill();
-  c.fillStyle = 'rgba(150,145,135,0.35)'; for (const [x, y, r] of [[48, 50, 12], [76, 44, 9], [70, 80, 14], [44, 82, 7]]) { c.beginPath(); c.arc(x, y, r, 0, 6.29); c.fill(); }   // maria
+  c.fillStyle = 'rgba(40,46,60,0.35)'; c.beginPath(); c.arc(cx, cy, R, 0, 6.29); c.fill();   // the dark side, faintly (earthshine)
+  c.save(); c.beginPath(); c.arc(cx, cy, R, 0, 6.29); c.clip();
+  // lit region in a frame whose +x points at the sun: half-disc + terminator ellipse
+  c.save(); c.translate(cx, cy); c.rotate(Math.atan2(-Math.cos(chi), -Math.sin(chi)));
+  const k = 1 - 2 * lit; c.beginPath(); c.arc(0, 0, R, -Math.PI / 2, Math.PI / 2, false); c.ellipse(0, 0, Math.abs(k) * R + 0.01, R, 0, Math.PI / 2, -Math.PI / 2, k > 0); c.restore(); c.clip();
+  c.fillStyle = '#f2efe6'; c.fillRect(0, 0, 128, 128);
+  // libration: the face rotates a few degrees (l > 0 shows more of the eastern limb = features move west, to the right)
+  const ox = Math.sin(lib.l * D2R) * R, oy = Math.sin(lib.b * D2R) * R;
+  for (const [x, y, r, a] of MARIA) { c.fillStyle = `rgba(120,118,112,${a})`; c.beginPath(); c.ellipse(cx + (x * R + ox), cy + (y * R + oy), r * R, r * R * 0.85, 0.3, 0, 6.29); c.fill(); }
+  c.fillStyle = 'rgba(255,255,250,0.55)'; c.beginPath(); c.arc(cx - 0.12 * R + ox, cy + 0.72 * R + oy, 2.2, 0, 6.29); c.fill();   // Tycho
+  c.strokeStyle = 'rgba(255,255,250,0.12)'; c.lineWidth = 1.2; for (let i = 0; i < 9; i++) { const q = i * 0.7; c.beginPath(); c.moveTo(cx - 0.12 * R + ox, cy + 0.72 * R + oy); c.lineTo(cx - 0.12 * R + ox + Math.cos(q) * 40, cy + 0.72 * R + oy + Math.sin(q) * 40); c.stroke(); }
   c.restore(); moonTex.needsUpdate = true;
 }
+const _ncp = new THREE.Vector3(), _cr = new THREE.Vector3(), _cu = new THREE.Vector3();
 
 let lastEnvHour = -99, lastEnvCloud = -1;
 const _blood = new THREE.Color(0.62, 0.17, 0.07);
@@ -174,19 +178,26 @@ export function updateSky(focus) {
   if ((G.doy ?? 200) !== riseDoy) computeDayTimes();
   astroUpdate();
   // the sun, from its real position on the ecliptic
-  const [sra, sdec] = eclToEq(sunEcl(astro.d), 0); eqVec(sra, sdec, sunDir);
+  const [sra, sdec] = eclToEq(sunEcl(astro.d), 0); eqVec(sra, sdec, sunDir); refractVec(sunDir);   // (refraction lifts the sun ~0.5° at the horizon)
   const elev = Math.asin(sunDir.y) / D2R;
   G.night = clamp(1 - smooth(-6, 6, elev), 0, 1);
   // the moon: real position + phase
-  const [mlam, mbet0] = moonEcl(astro.d), mbet = mbet0 * (1 - ECLIPSE.nudge) + ECLIPSE.bOff * ECLIPSE.nudge, [mra, mdec] = eclToEq(mlam, mbet); eqVec(mra, mdec, moonDir); moonInfo.lam = mlam; moonInfo.bet = mbet;
+  const M = AST.moon(astro.d), mlam = M.lam, mbet = M.bet * (1 - ECLIPSE.nudge) + ECLIPSE.bOff * ECLIPSE.nudge, [mra0, mdec0] = eclToEq(mlam, mbet);
+  const topo = AST.topocentric(AST.radec2v(mra0, mdec0), M.r, astro.lst), mra = Math.atan2(topo.v[1], topo.v[0]), mdec = Math.asin(topo.v[2]);   // seen from Vancouver, not Earth's centre (up to 1° shift)
+  eqVec(mra, mdec, moonDir); refractVec(moonDir); moonInfo.lam = mlam; moonInfo.bet = mbet; moonInfo.semi = Math.asin(0.2725 / topo.r) / D2R; moonInfo.dist = topo.r * 6378;
   const elong = (((mlam - sunEcl(astro.d)) / D2R) % 360 + 360) % 360; moonInfo.lit = (1 - Math.cos(elong * D2R)) / 2; moonInfo.waxing = elong < 180; moonInfo.phase = elong / 360;
-  if (Math.abs(moonInfo.phase - drawnPhase) > 0.01) { drawnPhase = moonInfo.phase; drawMoon(moonInfo.lit, moonInfo.waxing); }
+  const chi = AST.brightLimb(sra, sdec, mra, mdec), lib = AST.libration(astro.d, mlam, mbet); moonInfo.chi = chi; moonInfo.lib = lib;
+  if (Math.abs(moonInfo.phase - drawnPhase) > 0.004 || Math.abs(chi - drawnChi) > 0.03 || Math.abs(lib.l + lib.b - drawnLib) > 0.5) { drawnPhase = moonInfo.phase; drawnChi = chi; drawnLib = lib.l + lib.b; drawMoon(moonInfo.lit, chi, lib); }
   moon.position.copy(camera.position).addScaledVector(moonDir, 330000);
+  moon.scale.setScalar(2 * 330000 * Math.tan(moonInfo.semi * D2R) * (64 / 60) * (G.moonBoost || 1));   // real apparent size (~0.5°)
+  // turn the disc so its north points at the celestial north pole on screen (and so the lit side faces the sun)
+  _ncp.set(0, 0, 1).applyMatrix4(astro.eq2scene).addScaledVector(moonDir, -_ncp.dot(moonDir)); _cr.setFromMatrixColumn(camera.matrixWorld, 0); _cu.setFromMatrixColumn(camera.matrixWorld, 1);
+  moon.material.rotation = Math.atan2(_ncp.dot(_cu), _ncp.dot(_cr)) - Math.PI / 2;
   moon.visible = moonDir.y > -0.05; moon.material.opacity = clamp(0.35 + G.night, 0, 1) * (1 - 0.85 * (G.cloud || 0));
   moon.material.color.setRGB(1 - 0.25 * ECLIPSE.pen, 1 - 0.25 * ECLIPSE.pen, 1 - 0.2 * ECLIPSE.pen).lerp(_blood, ECLIPSE.moon);   // lunar eclipse: dims in the penumbra, copper-red in the umbra
   // stars turn around the North Star with the sidereal time; they fade in after dusk and hide behind clouds
   const starA = Math.max(clamp((G.night - 0.35) / 0.5, 0, 1), smooth(0.93, 1, ECLIPSE.sun) * 0.9) * (1 - 0.95 * (G.cloud || 0));   // (stars come out in a total solar eclipse)
-  for (const s of starGroups) { s.matrix.copy(astro.eq2scene).setPosition(camera.position); s.matrixWorldNeedsUpdate = true; s.material.opacity = starA; s.visible = starA > 0.01; }
+  G.starA = starA;   // starsky.js draws the stars
   // weather (set by weather.js): cloud 0..1, wet 0..1 (rain), fogW 0..1, flash 0..1 (lightning)
   const cloud = G.cloud || 0, wet = G.wet || 0, fogW = G.fogW || 0, flash = G.flash || 0;
   // golden hour: 0 at midday, 1 when the sun is low (sunrise/sunset glow), fading out after dusk
@@ -262,3 +273,7 @@ export function canvasTex(w, h, draw, repeat = true) {
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = renderer.capabilities.getMaxAnisotropy();
   if (repeat) t.wrapS = t.wrapT = THREE.RepeatWrapping; return t;
 }
+
+// Hand control back to the browser for a moment during long loading work (2026-12-03, load speed): it repaints the progress
+// bar and handles input, so the page never shows 'Page unresponsive'. Not setTimeout: background tabs slow that to 1 per second.
+export const yieldNow = () => new Promise(r => { if (globalThis.scheduler?.yield) globalThis.scheduler.yield().then(r); else { const ch = new MessageChannel(); ch.port1.onmessage = () => r(); ch.port2.postMessage(0); } });
