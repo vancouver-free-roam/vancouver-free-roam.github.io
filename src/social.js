@@ -13,6 +13,8 @@ import { makeCrosser } from './people.js';
 import { transitStops, busStoppedNear } from './transit.js';
 import { nearestRoad, surfaceY, isDriveType } from './city.js';
 import { makePersona, moodLine, line, about, gossip, trivia, offerFavour, startFavour, updateFavour, cancelFavour, favour, adultOK } from './voices.js';
+import { giveMind, maybeKnown, recallLine, remember, pickMoves, runAsync, MOVES, SPECIALS, OVERHEAR, TOPICS, voice } from './minds.js';
+import { discover } from './missions.js';
 
 const NAMES = ['Skyler', 'Priya', 'Jordan', 'Raj', 'Taylor', 'Logan', 'Chloe', 'Hiro', 'Amir', 'Sofia', 'Liam', 'Ava', 'Kenji', 'Noor', 'Marcus', 'Ingrid', 'Dev', 'Harpreet', 'Jasmine', 'Wei', 'Mateo', 'Fatima', 'Brody', 'Sunny', 'Gord', 'Linda', 'Tyler', 'Mackenzie'];
 const JOBS = [
@@ -34,9 +36,11 @@ const BUMP = ['Whoa! Watch it!', 'Hey! Sorry! …Wait, you bumped ME.', 'Ow! My 
 const CLOSE = ['Um… personal space?', 'Can I… help you?', 'Why are you standing so close?', 'Are you a mime? Is this a bit?', { t: 'Dude. Back the hell up.', a: 1 }, { t: 'Buy me dinner first, jeez.', a: 1 }];
 
 function persona(p) {
-  if (!p.persona) p.persona = makePersona(p.x, p.z);
+  if (!p.persona) p.persona = maybeKnown(p.x, p.z) || giveMind(makePersona(p.x, p.z));
+  if (p.persona.rel <= -4) p.persona.mood = 'grumpy';
   return p.persona;
 }
+const heart = ps => ps.rel >= 6 ? ' 💛 friend' : ps.rel >= 3 ? ' 🙂' : ps.rel <= -4 ? ' 😠 rival' : ps.rel <= -1 ? ' 😒' : '';
 
 // a greeting that fits the moment
 function greetLine(pl) {
@@ -85,7 +89,7 @@ export function updateSocial(dt, pl) {
       const fx = -Math.sin(p.yaw), fz = -Math.cos(p.yaw);
       if ((-dx * fx - dz * fz) / d < 0.2) continue;
       p.greeted = true;
-      if (Math.random() < 0.6) { greetCD = R(2.5, 4.5); p.state = 'greet'; p.kind = 'wave'; p.timer = 2.2; const ps = persona(p); say(p, Math.random() < 0.3 ? moodLine(ps) : Math.random() < 0.2 ? line(ps.T.intro) : greetLine(pl), 2800); }
+      if (Math.random() < 0.6) { greetCD = R(2.5, 4.5); p.state = 'greet'; p.kind = 'wave'; p.timer = 2.2; const ps = persona(p), rc = recallLine(ps); say(p, rc || (ps.sp && Math.random() < 0.6 ? line(SPECIALS[ps.sp].intro) : Math.random() < 0.15 ? line(OVERHEAR) : Math.random() < 0.3 ? moodLine(ps) : Math.random() < 0.2 ? line(ps.T.intro) : greetLine(pl)), 2800); }
     }
   }
   // standing way too close for too long
@@ -137,18 +141,52 @@ function updateHangouts(dt, pl) {
 // ---------- a little conversation ----------
 function fmtDist(d) { return d > 1000 ? (d / 1000).toFixed(1) + ' km' : Math.round(d / 10) * 10 + ' m'; }
 async function chatWith(p, pl) {
-  const ps = persona(p), T = ps.T;
+  const ps = persona(p);
   p.state = 'talk'; p.timer = 1e9; p.kind = 'walk';
+  const head = () => `💬 ${ps.name}, ${ps.job}${ps.zone ? ' · ' + ps.zone : ''}${heart(ps)}`;
+  const n0 = ps.met++;
+  let text = ps.sp && !n0 ? voice(ps, line(SPECIALS[ps.sp].intro))
+    : n0 ? (recallLine(ps) || line(['Oh hey, you again!', 'We meet again!'])) + ' ' + voice(ps, line(ps.T.how))
+    : moodLine(ps) + ' ' + voice(ps, Math.random() < 0.45 ? line(ps.T.intro) : line([`Sorry, I was miles away thinking about ${TOPICS[ps.m.obs].n}.`, `I just got back from ${ps.m.hobby}. Don't ask.`, `Can I tell you something? ${ps.m.worry}`, `${ps.m.theory} …Sorry. Hi.`]));
+  const used = {};
+  for (let turn = 0; turn < 24; turn++) {
+    const mk = pickMoves(ps, used), opts = [...mk.map(k => MOVES[k].l()), '📍 Local stuff & favours…', '👋 Bye'];
+    const i = await ui.dialog(head(), text, opts);
+    if (i === opts.length - 1 || i == null) { say(p, ps.rel >= 6 ? 'Bye, friend! Come find me again!' : ps.rel <= -3 ? 'Good riddance.' : line(['Later!', 'Take care!', 'Bye! Stay dry!', 'See ya!', { t: 'Peace out, weirdo.', a: 1 }]), 2000); break; }
+    if (i === opts.length - 2) { const r = await localStuff(p, ps, pl); if (r.end) { remember(ps); return; } if (r.text) text = r.text; continue; }
+    const k = mk[i]; used[k] = (used[k] || 0) + 1; const c = {};
+    let r = MOVES[k].async ? await runAsync(k, ps, pl, ui.dialog, sfx) : MOVES[k].f(ps, c, pl);
+    if (ps.sp && k !== 'playalong' && !MOVES[k].async && !c.ask && Math.random() < 0.4) r = voice(ps, line(SPECIALS[ps.sp].any));   // the strange ones bend every topic back to their thing
+    text = (c.you ? `<i>You: ${c.you}</i><br><br>` : '') + r;
+    if (c.ask) {   // they asked YOU something
+      const j = await ui.dialog(head(), r, ['😄 Answer honestly', '🤪 Give a totally weird answer', '🙊 Dodge the question', '↪️ "What about you?"']);
+      const h = ps.m.humour;
+      text = [line(['Ha! I like that. Very you.', 'Interesting. I\'m saving that in my brain forever.', 'Same! Okay, now we HAVE to be friends.']),
+        h === 'silly' || h === 'dark' ? line(['HAHA. You\'re unhinged. I love it.', 'That\'s the best answer I\'ve ever heard.']) : line(['…I don\'t know what to do with that.', 'Okay. Noted. Slowly backing away. Kidding.']),
+        line(['A politician! Smooth.', 'Mysterious. I respect it.', 'Fine, keep your secrets.']),
+        voice(ps, line([`Me? ${ps.m.dream ? 'Someday I want to ' + ps.m.dream + '.' : ''}`, `Honestly? ${ps.m.secret}`, `Me, I'm into ${ps.m.hobby}. That's my answer to everything.`]))][j] || '';
+      ps.rel += [1, h === 'silly' || h === 'dark' ? 2 : -1, 0, 1][j] || 0; if (j === 1 && (h === 'silly' || h === 'dark')) ps.mem.push('gave me the weirdest answer ever');
+    }
+    if (ps.rel >= 6 && !ps.friend) { ps.friend = 1; sfx.coin?.(); const gift = Math.round(R(5, 20)); pl.money += gift; pl.karma += 1; ui.toast(`💛 ${ps.name} is your friend now`, `They give you $${gift} "for a coffee". They'll remember you.`, 3800); discover('bestie'); }
+    if (ps.sp && (ps.play || 0) >= 3 && !ps.spDone) { ps.spDone = 1; discover('weirdo'); }
+    if (ps.rel <= -5) { say(p, line(['I\'m done. We\'re enemies now.', 'Unbelievable. Goodbye.', { t: 'Screw this. You\'re dead to me.', a: 1 }]), 3000); ui.toast(`😠 ${ps.name} storms off`, 'You have a rival now. They\'ll remember this.', 3000); discover('nemesis'); p.state = 'flee'; p.timer = 2; remember(ps); return; }
+  }
+  remember(ps);
+  p.state = 'talk'; p.timer = 2.5;
+}
+
+// the old menu: local knowledge, favours, directions, food, spare change, compliments, roasts
+async function localStuff(p, ps, pl) {
+  const T = ps.T, head = `💬 ${ps.name}, ${ps.job}`;
   const fame = { dex: '📸 Offer a selfie with a "famous actor"', mei: '📸 Film them for your channel', brenda: '🏠 Pitch them a condo' }[pl.char?.id];
   const opts = ['👋 "How\'s it going?"', '🏙️ "What\'s it like around here?"', '🤫 "Heard any gossip?"', '❓ "Quiz me on local stuff"', '🤝 "Need a hand with anything?"', '🗺️ Ask for directions', '🍜 Ask where to eat', '💸 Ask for spare change', '😊 Compliment them', '😈 Roast them'];
   if (fame) opts.push(fame);
-  opts.push('👋 Bye');
-  const head = `💬 ${ps.name}, ${ps.job}${ps.zone ? ' · ' + ps.zone : ''}`;
-  let text = ps.met++ ? line(['Oh hey, you again!', 'Back for more, eh?', 'We meet again!']) + ' ' + line(T.how) : moodLine(ps) + ' ' + line(T.intro);
-  for (let turn = 0; turn < 8; turn++) {
-    const i = await ui.dialog(head, text, opts);
-    const o = opts[i] || '👋 Bye';
-    if (o === '👋 Bye') { say(p, line(['Later!', 'Take care!', 'Bye! Stay dry!', 'See ya!', { t: 'Peace out, weirdo.', a: 1 }]), 2000); break; }
+  opts.push('↩️ Back');
+  let text = '';
+  {
+    const i = await ui.dialog(head, 'What do you want to ask?', opts);
+    const o = opts[i] || '↩️ Back';
+    if (o === '↩️ Back') return { text: voice(ps, line(['So where were we?', 'Anyway…', 'Mm-hm?'])) };
     if (o.startsWith('👋')) text = line(T.how) + ' ' + line(['Anyway, how about you?', '', 'You know how it is.']);
     else if (o.startsWith('🏙️')) text = about(ps.Z);
     else if (o.startsWith('🤫')) text = gossip(ps.Z);
@@ -159,7 +197,7 @@ async function chatWith(p, pl) {
       else text = line(['Nope!', 'Close, but no.', { t: 'Wrong, smartass.', a: 1 }]) + ' ' + fact;
     } else if (o.startsWith('🤝')) {
       if (favour) text = `You're already helping ${favour.by}. One good deed at a time!`;
-      else { const f = offerFavour(ps, pl); if (!f) text = 'Nah, I\'m good. Thanks though!'; else { const k = await ui.dialog(head, f.text, ['Sure, I\'ll do it!', 'Sorry, can\'t right now']); if (k === 0) { startFavour(f, pl); text = line(['You\'re a lifesaver!', 'Amazing. You\'re the best.', 'Thank you! I owe you one.']); say(p, 'Thank you!!', 2000); break; } text = 'No worries!'; } }
+      else { const f = offerFavour(ps, pl); if (!f) text = 'Nah, I\'m good. Thanks though!'; else { const k = await ui.dialog(head, f.text, ['Sure, I\'ll do it!', 'Sorry, can\'t right now']); if (k === 0) { startFavour(f, pl); text = line(['You\'re a lifesaver!', 'Amazing. You\'re the best.', 'Thank you! I owe you one.']); say(p, 'Thank you!!', 2000); ps.rel += 2; p.state = 'talk'; p.timer = 2.5; return { end: true }; } text = 'No worries!'; } }
     } else if (o.startsWith('🗺️')) {
       const list = Object.values(SPOTS).filter(s => s.name && Math.hypot(s.x - pl.x, s.z - pl.z) > 150 && Math.hypot(s.x - pl.x, s.z - pl.z) < 4000);
       const s2 = list.length ? pick(list) : null;
@@ -172,9 +210,9 @@ async function chatWith(p, pl) {
     } else if (o.startsWith('💸')) {
       if (Math.random() < (pl.karma >= 0 ? 0.4 : 0.15) && ps.mood !== 'grumpy') { const m = Math.round(R(1, 6)); pl.money += m; sfx.coin(); text = line([`Here's $${m}. Buy yourself a latte. A small one.`, `Fine, $${m}. Don't spend it all on parking.`]); }
       else text = line(['I just paid rent. I AM spare change.', 'I only have a transit card and regrets.', 'Sorry, saving for a down payment. On a parking spot.', { t: 'Spare change? In this economy? Get fucked. …Politely.', a: 1 }]);
-    } else if (o.startsWith('😊')) { pl.karma += 1; text = line(T.comp) + ' ' + line(['Made my day!', '', 'You\'re sweet.']); }
-    else if (o.startsWith('😈')) { pl.karma -= 1; say(p, line(T.roast), 3500); ui.toast(`💬 ${ps.name}`, line(T.roast), 3500); p.state = 'flee'; p.timer = 2; return; }
-    else if (o.startsWith('📸')) { sfx.shutter?.(); pl.karma += 1; text = pl.char?.id === 'brenda' ? 'A condo? Is it bigger than a closet? …No? I\'ll think about it.' : line(['OMG! Posting this right now!', 'My mom is going to FREAK.', 'Wait, let me fix my hair. Okay go!']); }
+    } else if (o.startsWith('😊')) { pl.karma += 1; ps.rel += ps.m.skeptic ? 1 : 2; text = line(T.comp) + ' ' + line(['Made my day!', '', 'You\'re sweet.']); }
+    else if (o.startsWith('😈')) { pl.karma -= 1; ps.rel -= 4; if (!ps.mem.includes('roasted me in the street')) ps.mem.push('roasted me in the street'); say(p, line(T.roast), 3500); ui.toast(`💬 ${ps.name}`, line(T.roast), 3500); p.state = 'flee'; p.timer = 2; remember(ps); return { end: true }; }
+    else if (o.startsWith('📸')) { sfx.shutter?.(); pl.karma += 1; ps.rel += 1; text = pl.char?.id === 'brenda' ? 'A condo? Is it bigger than a closet? …No? I\'ll think about it.' : line(['OMG! Posting this right now!', 'My mom is going to FREAK.', 'Wait, let me fix my hair. Okay go!']); }
   }
-  p.state = 'talk'; p.timer = 2.5;
+  return { text };
 }

@@ -8,7 +8,8 @@ import { G, scene, std, addMesh, toXZ, canvasTex, tapped, farCull, pick, camera 
 import { heightAt, isWater, waterLevel, groundY, prebuildChunksNear } from './terrain.js';
 import { surfaceY, walkY, buildingAt, nodeEdges, NX, NZ, nearestRoad, isDriveType, railY } from './city.js';
 import { busModel, vehicles, makeVehicle, removeVehicle } from './vehicles.js';
-import { state, activeMission } from './missions.js';
+import { state, activeMission, discover } from './missions.js';
+import { taxiTalk } from './taxitalk.js';
 import { OWN, PROPS } from './shops.js';
 import { waterPath, ferryModel } from './island.js';
 import { ui } from './ui.js';
@@ -770,7 +771,7 @@ function updateRide(dt, pl) {
   pl.x = p.x; pl.z = p.z; pl.y = p.tu ? standY(p.x, p.z) + 2 : Y + (m.seat ?? 1.5); pl.vy = 0; ride.pose = { x: p.x, y: Y, z: p.z, yaw, tu: p.tu };
   const t = tunnelEl();
   if (t) { t.classList.toggle('hidden', !p.tu); if (p.tu) { const next = P.st.find(s => ride.dir > 0 ? s.u > ride.u : s.u < ride.u); t.innerHTML = `🚇 Underground on the ${P.name}<small>Next stop: ${next?.name ?? ride.to.name} · Space: ${ride.ff ? 'skip to ' + ride.dest.name : 'speed up'}</small>`; } }
-  if (ride.veh && P.kind === 'taxi') { ride.chat -= dt; if (ride.chat < 0) { ride.chat = 13; ui.toast('🚕 Driver', pick(TAXI_CHAT), 3500); } }
+  if (ride.veh && P.kind === 'taxi') taxiTalk(ride, dt, pl, discover);
   // surprises: sights out the window + one thing that happens on board
   liveSights(pl);
   ride.ev -= dt * ride.mul; if (ride.ev < 0 && !ride.evDone) { ride.evDone = true; const E = EVENTS[P.kind] || []; if (E.length && Math.random() < 0.85) { const e = pick(E); ui.toast(e[0], e[1] + (e[2] ? ` · press E: ${e[2].label}` : ''), 5000); ride.offer = e[2] || null; } }
