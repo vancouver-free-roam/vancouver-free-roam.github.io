@@ -417,7 +417,9 @@ comp.onBeforeRender = (r, _scene, cam) => {
   if (elev > -5) {
     U.uSunD.value.copy(sunDir); I = 5.6 * smooth(-5, 8, elev);
     _c.setHSL(0.075 + 0.04 * smooth(2, 30, elev), (0.95 - 0.55 * smooth(5, 35, elev)) * (1 - (G.cloud || 0) * 0.3), 0.55 + 0.38 * smooth(0, 25, elev));
-    _c.lerp(_pink, smooth(9, -3, elev) * 0.55);   // the fiery pink-orange undersides of a Vancouver sunset
+    // the fiery undersides of a Vancouver sunset (VIBES 31, 35, 36): hot pink-magenta on vivid evenings, peach in the morning
+    const vv = SKY_LOOK.vivid.value; _pink.setRGB(1.0, 0.42 - 0.1 * (vv - 1) + 0.12 * SKY_LOOK.morn.value, 0.32 + 0.16 * (vv - 1));
+    _c.lerp(_pink, Math.min(0.85, smooth(9, -3, elev) * 0.55 * vv));
   } else { U.uSunD.value.copy(moonDir.y > 0 ? moonDir : sunDir); I = moonDir.y > 0 ? 0.6 * moonInfo.lit * smooth(0, 0.2, moonDir.y) : 0; _c.copy(_moon); }
   const gold = SKY_LOOK.gold.value;
   CU.uSunC.value.set(_c.r, _c.g, _c.b).multiplyScalar(I / Math.PI * TUNE.sun * (1 + 1.1 * gold));   // low sun: the direct light dominates (glowing undersides)

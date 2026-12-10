@@ -1122,12 +1122,12 @@ function updateHaze() {
   _scr.setRGB(0.66, 0.76, 0.88).lerp(_tmp.setRGB(0.66, 0.68, 0.71), c).lerp(_tmp.setRGB(0.86, 0.66, 0.62), gold * 0.6).lerp(_tmp.setRGB(0.3, 0.36, 0.55), dusk * 0.8).multiplyScalar(1 - 0.86 * n);
   toRadiance(HAZE.value, _scr.r, _scr.g, _scr.b);
   // ridge blue: the deep blue-green of the nearer North Shore ridges (purple-blue at sunset)
-  _scr.setRGB(0.2, 0.31, 0.44).lerp(_tmp.setRGB(0.4, 0.43, 0.46), c).lerp(_tmp.setRGB(0.38, 0.32, 0.45), gold * 0.55).lerp(_tmp.setRGB(0.13, 0.17, 0.3), dusk * 0.8).multiplyScalar(1 - 0.88 * n);
+  _scr.setRGB(0.2, 0.31, 0.44).lerp(_tmp.setRGB(0.4, 0.43, 0.46), c).lerp(_tmp.setRGB(0.36, 0.27, 0.46), gold * 0.62).lerp(_tmp.setRGB(0.13, 0.17, 0.3), dusk * 0.8).multiplyScalar(1 - 0.88 * n);
   toRadiance(HAZE_U.uRidge.value, _scr.r, _scr.g, _scr.b);
   HAZE_U.uRidgeK.value = 0.78 + 0.12 * c;
   // alpenglow on the snow: pink at sunset, fading on through the blue hour
   const a = (gold * 0.9 + dusk * 0.45) * (1 - c * 0.85) * (1 - n);
-  HAZE_U.uAlpen.value.setRGB(1.0, 0.36, 0.5).multiplyScalar(a * 2.0);
+  HAZE_U.uAlpen.value.setRGB(1.0, 0.36, 0.5).multiplyScalar(a * 2.0 * Math.min(1.5, SKY_LOOK.vivid.value));   // brighter pink peaks on fiery evenings (VIBES 5, 6, 19, 40)
 }
 export function updateWater(dt) { WATER_T.value += dt;
   updateHaze(); if (waterMat) { waterMat.normalMap.offset.x += dt * 0.004; waterMat.normalMap.offset.y += dt * 0.0025; const ns = 0.2 + 0.3 * Math.min(1, (G.wet || 0) + 0.5 * (G.cloud || 0) * (G.cloud || 0)); waterMat.normalScale.setScalar(waterMat.normalScale.x + (ns - waterMat.normalScale.x) * Math.min(1, dt)); }   // glassy on calm clear days, choppier in wind and rain

@@ -1150,6 +1150,7 @@ export const SECRETS = [
   ['wolverine', 'Ghost of the Mountains', 'You saw a wolverine: most hikers never do.'],
   ['aurora', 'Northern Lights', 'The aurora danced over the mountains.'],
   ['shootingstar', 'Make a Wish', 'You saw a shooting star.'],
+  ['epicsunset', 'Sky on Fire', 'You saw one of the rare spectacular sunsets (or sunrises).'],
   ['iss', 'Wave at the Astronauts', 'You watched the International Space Station fly over.'],
   ['starlinktrain', 'Not a UFO', 'You saw a train of new satellites cross the sky.'],
   ['meteorshower', 'Meteor Shower', 'You watched a real annual meteor shower.'],

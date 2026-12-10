@@ -8,7 +8,8 @@
 //  - eclipses: the real ones (the moon model hits the real March 3, 2026 total lunar eclipse within minutes) plus, very
 //    rarely, an extra one at a new / full moon (ECLIPSE.nudge pulls the moon onto the ecliptic for a few hours)
 import * as THREE from 'three';
-import { G, scene, camera, clamp, smooth, sunDir, moonDir, moonInfo, ECLIPSE, ASTRO, canvasTex } from './core.js';
+import { G, scene, camera, clamp, smooth, sunDir, moonDir, moonInfo, ECLIPSE, ASTRO, canvasTex, SKY_LOOK, SUNSET } from './core.js';
+let epicSaid = -1;
 import { maskAt, heightAt } from './terrain.js';
 import { ui } from './ui.js';
 import { discover } from './missions.js';
@@ -153,6 +154,9 @@ let built = false;
 export function updateSkyEvents(dt, pl) {
   if (!built) { built = true; scene.add(planetPts, metLines, fireGlow, comet, silh, corona); }
   updateStarSky(dt, dark(pl), pl); updatePlanets(); updateMeteors(dt, pl); updateComet(); updateEclipses();
+  // surprise: an "epic" sunset/sunrise day (core.js SUNSET, ~8% of days): the whole sky goes magenta and orange
+  if (SUNSET.epic && SKY_LOOK.gold.value > 0.55 && SKY_LOOK.vivid.value > 1.4 && SUNSET.day !== epicSaid) { epicSaid = SUNSET.day;
+    ui.toast(SKY_LOOK.morn.value ? '🌅 What a sunrise!' : '🌇 Sky on fire!', 'One of those Vancouver evenings people post about: smoke-free air plus high cloud catching the light. Grab a photo (P)!', 9000); discover('epicsunset'); }
   const bright = PLANETS.filter(p => p.dir.y > 0.1 && (p.k === 'venus' || p.k === 'jupiter')); if (bright.length && (G.night ?? 0) > 0.5 && (G.cloud || 0) < 0.3 && dark(pl)) once('planets', '🪐 Planet spotting', `That bright "star" that doesn’t twinkle is ${bright[0].name}. ${bright[0].k === 'venus' ? 'Venus is the brightest thing in the sky after the sun and moon.' : 'Jupiter: binoculars would show its four big moons in a row.'}`, 7000);
 }
 export const _sky = { PLANETS, SHOWERS, COMET, EX, meteors, activeShower, spawnMeteor };

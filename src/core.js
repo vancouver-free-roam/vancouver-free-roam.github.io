@@ -80,22 +80,35 @@ const sky = new Sky(); sky.scale.setScalar(80000); scene.add(sky);
 // so clear days are deep blue overhead and paler at the horizon, like the reference photos (VANCOUVER_LOOK.md §1)
 // At golden hour / blue hour (uGold) the sky is tinted like the photos: orange toward the sun, pink along the horizon,
 // purple-blue higher up (the raw model goes olive-teal at low sun)
-export const SKY_LOOK = { pow: { value: 1.9 }, gain: { value: 1 }, gold: { value: 0 }, dusk: { value: 0 }, night: { value: 0 } };   // pow = colour saturation of the sky
-sky.material.uniforms.uSkyPow = SKY_LOOK.pow; sky.material.uniforms.uSkyGain = SKY_LOOK.gain; sky.material.uniforms.uGold = SKY_LOOK.gold; sky.material.uniforms.uDusk = SKY_LOOK.dusk; sky.material.uniforms.uNightSky = SKY_LOOK.night;
-sky.material.fragmentShader = 'uniform float uSkyPow; uniform float uSkyGain; uniform float uGold; uniform float uDusk; uniform float uNightSky;\n' + sky.material.fragmentShader.replace(/gl_FragColor = vec4\( retColor, 1\.0 \);/, `float skyLum = dot( retColor, vec3( 0.2126, 0.7152, 0.0722 ) );
+export const SKY_LOOK = { pow: { value: 1.9 }, gain: { value: 1 }, gold: { value: 0 }, dusk: { value: 0 }, night: { value: 0 }, vivid: { value: 1 }, morn: { value: 0 } };   // pow = colour saturation of the sky; vivid = today's sunset strength (sunsetRoll); morn = 1 before noon
+sky.material.uniforms.uSkyPow = SKY_LOOK.pow; sky.material.uniforms.uSkyGain = SKY_LOOK.gain; sky.material.uniforms.uGold = SKY_LOOK.gold; sky.material.uniforms.uDusk = SKY_LOOK.dusk; sky.material.uniforms.uNightSky = SKY_LOOK.night; sky.material.uniforms.uVivid = SKY_LOOK.vivid; sky.material.uniforms.uMorn = SKY_LOOK.morn;
+// Each game day rolls how spectacular its sunrise/sunset is (VIBES folder: most evenings glow, some are on fire).
+// ~8% of days are "epic" (SUNSET.epic): extra-hot magenta + orange; skyevents.js shows the toast + secret.
+export const SUNSET = { day: -1, vivid: 1, epic: false };
+function sunsetRoll() {
+  const d = (G.year || 2026) * 400 + (G.doy || 0); if (d === SUNSET.day) return; SUNSET.day = d;
+  const r = Math.abs(Math.sin(d * 12.9898) * 43758.5453) % 1;   // same answer all day, different every day
+  SUNSET.epic = window.__forceEpicSky ? true : r < 0.08; SUNSET.vivid = SUNSET.epic ? 1.75 : 0.8 + 0.5 * (r / 0.92 % 1);
+}
+sky.material.fragmentShader = 'uniform float uSkyPow; uniform float uSkyGain; uniform float uGold; uniform float uDusk; uniform float uNightSky; uniform float uVivid; uniform float uMorn;\n' + sky.material.fragmentShader.replace(/gl_FragColor = vec4\( retColor, 1\.0 \);/, `float skyLum = dot( retColor, vec3( 0.2126, 0.7152, 0.0722 ) );
       vec3 col = max( vec3( 0.0 ), vec3( skyLum ) + ( retColor - vec3( skyLum ) ) * uSkyPow ) * uSkyGain;   // more colour, same brightness (uSkyPow = saturation)
       { float hgt = clamp( direction.y, 0.0, 1.0 ), horizon = 1.0 - smoothstep( 0.0, 0.42, hgt );
         vec2 dh = normalize( direction.xz + 1e-5 ), sh = normalize( vSunDirection.xz + 1e-5 ); float al = max( 0.0, dot( dh, sh ) );
         // golden hour: the raw model goes dark and olive away from a low sun; real sunset skies keep glowing:
         // a pink band low down (orange toward the sun), purple-blue higher up
-        vec3 warm = mix( vec3( 0.95, 0.4, 0.55 ), vec3( 1.15, 0.5, 0.18 ), al * al );
-        vec3 high = vec3( 0.22, 0.26, 0.62 );
-        col += mix( high, warm, horizon ) * uGold * 0.4;
+        // VIBES photos: evenings = hot orange-gold at the sun, coral-pink along the horizon, a MAGENTA band higher up,
+        // violet-blue overhead; mornings = softer peach and lavender (uMorn). uVivid = how fiery today's sunset is.
+        vec3 warm = mix( mix( vec3( 1.0, 0.36, 0.5 ), vec3( 0.95, 0.55, 0.55 ), uMorn ), mix( vec3( 1.2, 0.5, 0.14 ), vec3( 1.1, 0.62, 0.32 ), uMorn ), al * al );
+        vec3 high = mix( vec3( 0.26, 0.22, 0.62 ), vec3( 0.36, 0.34, 0.66 ), uMorn );
+        float band = smoothstep( 0.04, 0.16, hgt ) * ( 1.0 - smoothstep( 0.2, 0.5, hgt ) );   // the magenta streak above the glow
+        col *= 1.0 - uGold * ( 0.18 + 0.12 * uVivid ) * ( 1.0 - horizon * 0.7 );   // less milky white glare: the photos' evening skies are rich, not pale
+        col += mix( high, warm, horizon ) * uGold * 0.5 * uVivid;
+        col += mix( vec3( 0.8, 0.1, 0.42 ), vec3( 0.6, 0.32, 0.5 ), uMorn ) * band * uGold * 0.5 * uVivid * ( 0.45 + 0.55 * al );
         col = mix( col, col * vec3( 1.06, 0.92, 1.0 ), uGold * 0.5 );
         // blue hour (sun just below the horizon): deep saturated blue with a last pink band low down
         float dl = dot( col, vec3( 0.2126, 0.7152, 0.0722 ) ); col = mix( col, vec3( dl ) * vec3( 0.5, 0.74, 1.65 ), uDusk * 0.7 * ( 1.0 - horizon * horizon * 0.6 ) );   // the raw model turns violet at dusk: steer it to deep blue
         col = mix( col, vec3( dl ) * vec3( 0.42, 0.6, 1.5 ), uNightSky * 0.85 );   // and brownish at night: dark navy instead
-        col += mix( vec3( 0.03, 0.08, 0.38 ), vec3( 0.4, 0.22, 0.34 ), horizon * horizon * 0.8 ) * uDusk * 0.35; }
+        col += mix( vec3( 0.03, 0.08, 0.38 ), vec3( 0.55, 0.16, 0.4 ), horizon * horizon * 0.85 ) * uDusk * 0.35 * ( 0.6 + 0.4 * uVivid ); }   // cobalt blue hour over a magenta-pink last band (VIBES 24, 28, 38)
       gl_FragColor = vec4( col, 1.0 );`);
 const envSky = new Sky(); envSky.scale.setScalar(1000);
 const envScene = new THREE.Scene(); envScene.add(envSky);
@@ -207,6 +220,8 @@ export function updateSky(focus) {
     u.sunPosition.value.copy(sunDir); u.turbidity.value = 2.4 + gold * 4.5 + cloud * 9; u.rayleigh.value = Math.max(0.3, 2.8 + gold * 1.4 + G.night - grey * 1.6); u.mieCoefficient.value = 0.003 + gold * 0.006 + cloud * 0.02; u.mieDirectionalG.value = 0.82 - cloud * 0.2;
   }
   sky.position.copy(camera.position);   // the sky travels with you (the map is 100 km long!)
+  sunsetRoll(); const fair = 1 - smooth(0.25, 0.75, cloud);   // a few clouds make the best sunsets; overcast kills them
+  SKY_LOOK.vivid.value = 1 + (SUNSET.vivid - 1) * fair; SKY_LOOK.morn.value = (G.hour || 12) < 12 ? 1 : 0;
   SKY_LOOK.gold.value = smooth(14, 1, elev) * smooth(-2, 0.5, elev) * (1 - cloud);   // golden hour (sun 14° … 0°)
   SKY_LOOK.dusk.value = smooth(1, -3, elev) * smooth(-11, -5, elev) * (1 - cloud);    // blue hour (sun 0° … -10°)
   SKY_LOOK.gain.value = (0.88 + 0.12 * (SKY_LOOK.gold.value + SKY_LOOK.dusk.value)) * (1 - 0.85 * ECLIPSE.sun ** 6);   // totality: deep twilight sky
@@ -222,7 +237,7 @@ export function updateSky(focus) {
   hemi.groundColor.setHSL(0.18 - 0.08 * gold, 0.32, 0.32 * (0.4 + 0.6 * day));
   renderer.toneMappingExposure = (0.5 + 0.1 * cloud + 0.45 * G.night) * (1 - 0.2 * grey) + flash * 0.8;   // (lower by day since the sun got stronger: no blown-out white sand/water, deeper blue sky)
   // distance fog matches the horizon: soft blue by day, peach-orange at sunrise/sunset, grey only under heavy cloud
-  scene.fog.color.setHSL(0.57 - 0.5 * gold * (1 - cloud), (0.42 + 0.25 * gold) * (1 - cloud * 0.75), (0.08 + 0.66 * day) * (1 - 0.25 * grey) + flash * 0.3);
+  scene.fog.color.setHSL(0.57 - (0.5 + 0.06 * SKY_LOOK.morn.value) * gold * (1 - cloud) + (gold > 0.5 && SKY_LOOK.vivid.value > 1.3 ? -0.03 : 0), Math.min(0.9, (0.42 + 0.25 * gold * SKY_LOOK.vivid.value) * (1 - cloud * 0.75)), (0.08 + 0.66 * day) * (1 - 0.25 * grey) + flash * 0.3);
   scene.fog.density = 0.0000062 * (1 + fogW * 115 + wet * 16);   // rain: misty far away, but you can still see the ground   // clear days: Mt Baker (100 km) shows through the haze
   // at night the moon is the light source (bright when full, faint when a thin crescent)
   const moonUp = moonDir.y > 0.05 && elev < -2;
@@ -241,7 +256,7 @@ export function updateSky(focus) {
 // ---------- input ----------
 const canvas = renderer.domElement;
 addEventListener('keydown', e => {
-  if (e.target.tagName === 'INPUT') return;
+  if (['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName) || e.target.isContentEditable) return;   // typing in a text box or dropdown never drives the game
   if (!G.keys[e.code]) G.pressed.add(e.code);
   G.keys[e.code] = true;
   if (['Space', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
