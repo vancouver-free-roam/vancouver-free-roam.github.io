@@ -29,6 +29,12 @@ export function renderWorld() {
   composer.render();
 }
 
+// For the shader warm-up (main.js warmShaders): on High the world is drawn into the composer's off-screen target, and
+// three.js builds slightly different shaders for off-screen targets (no tone mapping, linear colour), so the warm-up has
+// to compile with an off-screen target set. Any half-float target gives the same shaders. Null = draws to the screen.
+let warmRT = null;
+export function warmTarget() { if ((G.settings?.quality || 'high') !== 'high') return null; return warmRT || (warmRT = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType })); }
+
 // ---------- clouds ----------
 // The old flat cumulus sprites and mountain wisps were replaced by real volumetric clouds (clouds.js): puffy cumulus,
 // grey decks, low cloud on the North Shore slopes and cirrus, all lit by the sun. main.js still calls updateCumulus.
