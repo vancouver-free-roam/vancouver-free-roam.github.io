@@ -15,7 +15,7 @@
   <div class="card">
     <h1>Vancouver <span>Free Roam</span></h1>
     <p id="loadmsg">Loading the real map of Vancouver…</p>
-    <div class="bar"><i id="loadbar"></i></div>
+    <div class="bar"><i id="loadbar" data-rider="🚝"></i></div>
     <p style="opacity:.55;font-size:12px;margin:14px auto 0">Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" style="color:inherit">OpenStreetMap contributors</a> (ODbL) · Elevation: Mapzen Terrain Tiles (AWS)</p>
     <p id="tip" style="opacity:.7;font-size:14px;max-width:460px;margin:18px auto 0"></p>
   </div>
@@ -66,38 +66,74 @@
 </script>
 <script>
 (function () {
-  // first visit: pick graphics quality to suit the computer
-  try {
+  var msg = document.getElementById('loadmsg'), bar = document.getElementById('loadbar');
+  // records every main-thread block longer than 50 ms (window.__lt = [[start ms, length ms]]) for testing load freezes
+  window.__lt = []; try { new PerformanceObserver(function (l) { l.getEntries().forEach(function (e) { window.__lt.push([Math.round(e.startTime), Math.round(e.duration)]); }); }).observe({ type: 'longtask', buffered: true }); } catch (e) {}
+  function fail(html) { msg.innerHTML = html; bar.style.background = '#c44'; window.__loadFailed = true; }
+  // 1. can this computer run it? (three.js needs WebGL 2)
+  var gl2 = null; try { gl2 = document.createElement('canvas').getContext('webgl2'); } catch (e) {}
+  if (!gl2) { fail('😢 This browser or computer can\'t show 3D graphics (WebGL 2 is off or missing).<br>Try the newest <b>Chrome</b> or <b>Edge</b>, and in its settings turn on <b>"Use graphics acceleration when available"</b>, then refresh.'); return; }
+  // 2. everyone gets the game's normal quality (High unless they change it in Phone → Settings); only a friendly warning
+  //    when the browser has no graphics card at all
+  var mem = navigator.deviceMemory || 8, gpu = '';
+  try { var ext = gl2.getExtension('WEBGL_debug_renderer_info'); gpu = ext ? String(gl2.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : ''; } catch (e) {}
+  try { var lose = gl2.getExtension('WEBGL_lose_context'); if (lose) lose.loseContext(); } catch (e) {}
+  try {   // undo the automatic quality pick an earlier test version made (only if the player never chose one themselves)
     var S = 'vfr-settings-v1', s = JSON.parse(localStorage.getItem(S) || '{}');
-    if (!s.quality) {
-      var weak = (navigator.hardwareConcurrency || 8) <= 4 || (navigator.deviceMemory || 8) <= 4;
-      try { var gl = document.createElement('canvas').getContext('webgl'), ext = gl && gl.getExtension('WEBGL_debug_renderer_info');
-        var gpu = ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : '';
-        if (/intel|swiftshader|llvmpipe|basic render/i.test(gpu) && !/arc/i.test(gpu)) weak = true; } catch (e) {}
-      s.quality = weak ? 'medium' : 'high'; localStorage.setItem(S, JSON.stringify(s));
-    }
+    if (s.qualityAuto === true) { delete s.quality; delete s.qualityAuto; localStorage.setItem(S, JSON.stringify(s)); }
   } catch (e) {}
-  var files = [["data/dem.js",7431149],["data/dem2.js",4099481],["data/dem3.js",6153041],["data/dem4.js",472611],["data/map-00.js",7465012],["data/map-01.js",7424802],["data/map-02.js",6800261],["data/map-03.js",6800121],["data/map-04.js",6123609],["data/map-05.js",6800746],["data/map-06.js",6800115],["data/map-07.js",6800128],["data/map-08.js",6800113],["data/map-09.js",6800404],["data/map-10.js",5633782],["data/map-11.js",6800064],["data/map-12.js",5426833]];
+  if (/swiftshader|llvmpipe|basic render|software/i.test(gpu)) msg.dataset.warn = '⚠️ Your browser is drawing 3D without the graphics card, so the game will be slow. Turn on "Use graphics acceleration when available" in the browser settings.';
+  else if (mem <= 2) msg.dataset.warn = '⚠️ This computer has little memory; the game may be slow. Close other tabs and apps first.';
+  // 3. download everything in parallel, parse each part as soon as it arrives (no giant strings kept around)
+  var files = [["data/dem.dbc04c5d54.bin",5573304,"dem","DEM",{"x0":-13071,"z0":-21230.2,"step":20,"w":1362,"h":2046,"scale":0.1}],["data/dem2.c938ed1e85.bin",3074552,"dem","DEM2",{"x0":-20332.7,"z0":-98079.1,"step":50,"w":799,"h":1924,"scale":0.1}],["data/dem3.45c29cd8da.bin",4614720,"dem","DEM3",{"x0":-397939.1,"z0":-184326.9,"step":300,"w":1840,"h":1254,"scale":0.2}],["data/dem4.33df1c897d.bin",354400,"dem","DEM4",{"x0":-22148.1,"z0":88790.9,"step":20,"w":400,"h":443,"scale":0.1}],["data/map-00.91d3d306a3.json",6614932,"map"],["data/map-01.35933b97e7.json",5950018,"map"],["data/map-02.6c394730a0.json",2324681,"map"],["data/map-03.29f77bcd83.json",5950035,"map"],["data/map-04.d5d4a2237e.json",5950065,"map"],["data/map-05.1ffae18c74.json",3277752,"map"],["data/map-06.955be32c9e.json",4545935,"map"],["data/map-07.8f1958bd35.json",5950073,"map"],["data/map-08.56496b13c0.json",5950102,"map"],["data/map-09.0a2106d0ba.json",5950048,"map"],["data/map-10.38b34f1856.json",5950046,"map"],["data/map-11.cdb98e1165.json",5950085,"map"],["data/map-12.d3c4785573.json",5950141,"map"],["data/map-13.5d214a41b8.json",3934443,"map"],["data/map-14.515d6fcce3.json",5950013,"map"],["data/map-15.c2e06b6c74.json",6276746,"map"]];
   var total = files.reduce(function (a, f) { return a + f[1]; }, 0), got = files.map(function () { return 0; });
-  var bar = document.getElementById('loadbar'), msg = document.getElementById('loadmsg');
-  msg.textContent = 'Downloading the real map of Vancouver… (first visit can take a minute, after that it is much faster)';
-  function show() { var g = got.reduce(function (a, b) { return a + b; }, 0); bar.style.width = Math.min(60, 60 * g / total) + '%'; }
-  function get(f, i) {
+  var mapParts = [], t0 = performance.now(); window.__dl = { files: files.length, bytes: total };
+  msg.textContent = 'Downloading the real map of Vancouver…';
+  function show() {
+    var g = got.reduce(function (a, b) { return a + b; }, 0);
+    bar.style.width = (20 * g / total).toFixed(1) + '%';
+    msg.textContent = 'Downloading the real map of Vancouver… ' + Math.round(g / 1e6) + ' / ' + Math.round(total / 1e6) + ' MB' + (performance.now() - t0 > 8000 ? ' (first visit only: next time it comes from your browser\'s cache)' : '');
+  }
+  // the data files keep in the browser's own storage (names carry a fingerprint, so a stored file is never out of date):
+  // the second visit reads everything from the computer instead of the internet. Private windows / full disks: just download.
+  var CN = 'vfr-data-v1', store = (window.caches && caches.open) ? caches.open(CN).catch(function () { return null; }) : Promise.resolve(null);
+  window.__dl.cached = 0;
+  function get(f, i, tries) {
+    return store.then(function (c) { return c ? c.match(f[0]).then(function (r) { return r ? r.arrayBuffer() : null; }) : null; }).catch(function () { return null; }).then(function (hit) {
+      if (hit) { window.__dl.cached++; return hit; }
+      return download(f, i).then(function (buf) { store.then(function (c) { if (c) return c.put(f[0], new Response(buf, { headers: { 'Content-Type': 'application/octet-stream' } })); }).catch(function () {}); return buf; });
+    }).then(function (buf) {
+      got[i] = f[1]; show();
+      if (f[2] === 'dem') { var D = f[4]; D.arr = new Int16Array(buf); window[f[3]] = D; }
+      else mapParts[i] = JSON.parse(new TextDecoder().decode(buf));
+    }).catch(function (e) {
+      if (tries < 3) return new Promise(function (r) { setTimeout(r, 1500 * (tries + 1)); }).then(function () { got[i] = 0; return get(f, i, tries + 1); });
+      throw e;
+    });
+  }
+  function download(f, i) {
     return fetch(f[0]).then(function (r) {
       if (!r.ok) throw new Error(f[0] + ' ' + r.status);
-      if (!r.body || !r.body.getReader) return r.text();
-      var rd = r.body.getReader(), parts = [], dec = new TextDecoder();
+      if (!r.body || !r.body.getReader) return r.arrayBuffer();
+      var rd = r.body.getReader(), parts = [], len = 0;
       function pump() { return rd.read().then(function (x) {
-        if (x.done) { parts.push(dec.decode()); got[i] = f[1]; show(); return parts.join(''); }
-        parts.push(dec.decode(x.value, { stream: true })); got[i] = Math.min(f[1], got[i] + x.value.length); show(); return pump(); }); }
+        if (x.done) { var u = new Uint8Array(len), o = 0; parts.forEach(function (p) { u.set(p, o); o += p.length; }); return u.buffer; }
+        parts.push(x.value); len += x.value.length; got[i] = Math.min(f[1], len); show(); return pump(); }); }
       return pump();
     });
   }
-  Promise.all(files.map(get)).then(function (texts) {
+  Promise.all(files.map(function (f, i) { return get(f, i, 0); })).then(function () {
+    window.__dl.ms = Math.round(performance.now() - t0);
+    // forget stored files from older versions of the game (a minute later, out of the way of loading)
+    setTimeout(function () { store.then(function (c) { if (!c) return; var keep = {}; files.forEach(function (f) { keep[new URL(f[0], location.href).href] = 1; });
+      return c.keys().then(function (ks) { ks.forEach(function (k) { if (!keep[k.url]) c.delete(k); }); }); }).catch(function () {}); }, 60000);
+    var MAP = {}, order = [];
+    mapParts.forEach(function (p) { if (p) p.forEach(function (kv) { if (!MAP[kv[0]]) { MAP[kv[0]] = []; order.push(kv[0]); } MAP[kv[0]].push(kv[1]); }); });
+    var M = {}; order.forEach(function (k) { var c = MAP[k]; M[k] = c.length === 1 ? c[0] : [].concat.apply([], c); });
+    window.MAP = M; mapParts = MAP = null;
     msg.textContent = 'Building the city…';
-    texts.forEach(function (t) { var el = document.createElement('script'); el.textContent = t; document.body.appendChild(el); });
     var m = document.createElement('script'); m.type = 'module'; m.src = 'src/main.js'; document.body.appendChild(m);
-  }).catch(function (e) { msg.textContent = 'Could not download the game (' + e.message + '). Check your internet and refresh the page.'; });
+  }).catch(function (e) { fail('Could not download the game (' + e.message + ').<br>Check your internet connection and refresh the page.'); });
 })();
 </script>
 </body>

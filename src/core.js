@@ -291,4 +291,19 @@ export function canvasTex(w, h, draw, repeat = true) {
 
 // Hand control back to the browser for a moment during long loading work (2026-12-03, load speed): it repaints the progress
 // bar and handles input, so the page never shows 'Page unresponsive'. Not setTimeout: background tabs slow that to 1 per second.
-export const yieldNow = () => new Promise(r => { if (globalThis.scheduler?.yield) globalThis.scheduler.yield().then(r); else { const ch = new MessageChannel(); ch.port1.onmessage = () => r(); ch.port2.postMessage(0); } });
+// Groups a list of things by map cell (cell metres): build one InstancedMesh per group instead of one for the whole map.
+// A single instanced mesh with copies all over the region has one huge bounding sphere, so it is drawn every frame (and
+// into the shadow map) even when every copy is kilometres away; per-cell meshes get skipped when out of view (2026-12-11).
+export function byCell(list, xz, cell = 1000) {
+  const m = new Map();
+  for (const it of list) { const [x, z] = xz(it), k = Math.floor(x / cell) + ',' + Math.floor(z / cell); let g = m.get(k); if (!g) m.set(k, g = []); g.push(it); }
+  return [...m.values()];
+}
+// Per-cell meshes of tiny things (pier posts, lift ropes…) beyond `dist` metres are smaller than a pixel: skip drawing them.
+const FAR_HIDE = []; let farHideT = 0;
+export function hideBeyond(mesh, dist) { if (!mesh.boundingSphere) mesh.computeBoundingSphere(); mesh.userData.farHide = dist; FAR_HIDE.push(mesh); }
+export function updateFarHide(x, z, dt) {
+  farHideT -= dt; if (farHideT > 0) return; farHideT = 0.4;
+  for (const m of FAR_HIDE) { const s = m.boundingSphere; m.visible = Math.hypot(s.center.x - x, s.center.z - z) - s.radius < m.userData.farHide; }
+}
+export const yieldNow =() => new Promise(r => { if (globalThis.scheduler?.yield) globalThis.scheduler.yield().then(r); else { const ch = new MessageChannel(); ch.port1.onmessage = () => r(); ch.port2.postMessage(0); } });

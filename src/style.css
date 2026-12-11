@@ -8,8 +8,10 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #0d1b26; fon
 .screen .card { text-align: center; padding: 30px 40px; }
 .screen h1 { font-size: 44px; margin: 0 0 8px; letter-spacing: -1px; }
 .screen h1 span { color: #4fd1c5; }
-.bar { width: 360px; max-width: 80vw; height: 10px; background: rgba(255,255,255,.15); border-radius: 99px; overflow: hidden; margin: 18px auto 0; }
-.bar i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #4fd1c5, #f6ad55); transition: width .2s; }
+.bar { width: 360px; max-width: 80vw; height: 10px; background: rgba(255,255,255,.15); border-radius: 99px; margin: 28px auto 0; }
+.bar i { display: block; position: relative; height: 100%; width: 0; border-radius: 99px; background: linear-gradient(90deg, #4fd1c5, #f6ad55); transition: width .2s; }
+.bar i::after { content: attr(data-rider); position: absolute; right: -11px; top: -21px; font-size: 18px; line-height: 1; animation: ride .5s ease-in-out infinite alternate; }   /* the loading-bar rider (main.js swaps it now and then) */
+@keyframes ride { to { transform: translateY(-2px); } }
 
 .selwrap { max-width: 1100px; padding: 20px; text-align: center; max-height: 100vh; overflow: auto; }
 .selwrap h1 { font-size: 36px; }

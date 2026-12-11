@@ -2,7 +2,7 @@
 // wall of its real building. Big chains get parody signs. Cafés and restaurants get sidewalk patios with people eating.
 // Everything is instanced and only built near the player (rebuilt as you move).
 import * as THREE from 'three';
-import { G, scene, std, canvasTex, hash2, inPoly } from './core.js';
+import { G, scene, std, canvasTex, hash2, inPoly, yieldNow } from './core.js';
 import { pois, nearBuildings, nearestRoad, isDriveType, surfaceY, buildingAt } from './city.js';
 import { isWater } from './terrain.js';
 import { setColliders, fromInstances } from './colliders.js';
@@ -74,9 +74,10 @@ function poisFromBuildings() {
   return n;
 }
 export const fromBuildings = poisFromBuildings();   // runs at load, before shops.js builds its food counters
-function placeFronts() {
-  const taken = [];
+async function placeFronts() {   // async: pauses every 40 ms so loading doesn't freeze the page (same order, same result)
+  const taken = []; let tY = performance.now();
   for (const p of pois) {
+    if (performance.now() - tY > 40) { await yieldNow(); tY = performance.now(); }
     if (!KIND[p.k] && p.k !== 'fuel') continue;
     const st = styleFor(p); if (!st) continue;
     let best = null, bs = 1e9;
@@ -330,7 +331,7 @@ function updateChainSigns(px, pz) {
   }
   const k = 0.2 + (G.night || 0) * 1.2; for (const g of chainSigns.values()) for (const m of g.userData.glow) m.emissiveIntensity = k;
 }
-export function initStorefronts() { placeFronts(); }
+export function initStorefronts() { return placeFronts(); }
 let tick = 0;
 export function updateStorefronts(pl) {
   if (Math.abs(pl.x - cx) > 110 || Math.abs(pl.z - cz) > 110) rebuild(pl.x, pl.z);

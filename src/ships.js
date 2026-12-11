@@ -3,7 +3,7 @@
 // Lions Gate with its tugs, marinas full of moored boats, the little False Creek ferries, and seaplanes taking off
 // and landing in Coal Harbour.
 import * as THREE from 'three';
-import { G, scene, std, addMesh, toXZ, canvasTex, R, pick, hash2, clamp } from './core.js';
+import { G, scene, std, addMesh, toXZ, canvasTex, R, pick, hash2, clamp, byCell, hideBeyond } from './core.js';
 import { heightAt, isWater, waterLevel, WATER_T } from './terrain.js';
 import { buildings, bldGrid, addFlatSurface } from './city.js';
 import { hullGeo, planeModel } from './vehicles.js';
@@ -205,8 +205,11 @@ function buildPiers() {
   planks.wrapS = planks.wrapT = THREE.RepeatWrapping;
   { const uv = []; for (let i = 0; i < pos.length; i += 3) uv.push(pos[i] / 4, pos[i + 2] / 4); geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); }
   const deck = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: planks, roughness: 0.9, side: THREE.DoubleSide })); deck.receiveShadow = true; deck.castShadow = true; scene.add(deck);
-  const pm = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.16, 0.18, 1, 6).translate(0, 0.5, 0), std('#4a3d2e'), posts.length), o = new THREE.Object3D();
-  posts.forEach(([x, z], i) => { o.position.set(x, -3, z); o.scale.set(1, DECK + 3.3, 1); o.updateMatrix(); pm.setMatrixAt(i, o.matrix); }); scene.add(pm);
+  const postGeo = new THREE.CylinderGeometry(0.16, 0.18, 1, 6).translate(0, 0.5, 0), postMat = std('#4a3d2e'), o = new THREE.Object3D();
+  for (const list of byCell(posts, p => p, 1000)) {   // per 1 km cell: the 33k posts province-wide were all drawn every frame
+    const pm = new THREE.InstancedMesh(postGeo, postMat, list.length);
+    list.forEach(([x, z], i) => { o.position.set(x, -3, z); o.scale.set(1, DECK + 3.3, 1); o.updateMatrix(); pm.setMatrixAt(i, o.matrix); }); pm.computeBoundingSphere(); scene.add(pm); hideBeyond(pm, 2500);
+  }
 }
 
 // moored boats bob and roll gently on the swell (in the vertex shader: no per-frame matrix updates)
@@ -243,7 +246,9 @@ function marinas() {
   spots.forEach(s => { s[4] = s[3] < 0.6 ? '#f4f4f0' : pick(['#1f3a5f', '#2c5f2d', '#8b1e1e', '#e8e2d0', '#1b1b1b']); s[5] = 0.8 + s[3] * 0.6; s[6] = s[3] < 0.55; });
   spots.forEach((s, i) => { s[7] = i; });
   moored.spots = spots;
-  const mk = (geo, mat, list) => { const m = new THREE.InstancedMesh(geo, mat, list.length), o = new THREE.Object3D(), c = new THREE.Color(), idx = new Map(), mats = []; list.forEach((s, i) => { const [x, z, yaw, h] = s; idx.set(s[7], i); o.position.set(x, 0.1, z); o.rotation.set(0, yaw, 0); const sc = 0.8 + h * 0.6; o.scale.set(sc, sc, sc); o.updateMatrix(); m.setMatrixAt(i, o.matrix); mats.push(o.matrix.clone()); if (mat === hullMat) m.setColorAt(i, c.set(s[4])); }); m.castShadow = true; m.receiveShadow = true; scene.add(m); moored.parts.push({ m, idx, mats }); return m; };
+  // one mesh per 1 km cell per part (hide/showMoored find a boat through each part's idx map, so this is invisible to them)
+  const mk = (geo, mat, all) => { let last = null; for (const list of byCell(all, s => s, 1000)) last = mk1(geo, mat, list); return last; };
+  const mk1 = (geo, mat, list) => { const m = new THREE.InstancedMesh(geo, mat, list.length), o = new THREE.Object3D(), c = new THREE.Color(), idx = new Map(), mats = []; list.forEach((s, i) => { const [x, z, yaw, h] = s; idx.set(s[7], i); o.position.set(x, 0.1, z); o.rotation.set(0, yaw, 0); const sc = 0.8 + h * 0.6; o.scale.set(sc, sc, sc); o.updateMatrix(); m.setMatrixAt(i, o.matrix); mats.push(o.matrix.clone()); if (mat === hullMat) m.setColorAt(i, c.set(s[4])); }); m.castShadow = true; m.receiveShadow = true; m.computeBoundingSphere(); scene.add(m); hideBeyond(m, 5000); moored.parts.push({ m, idx, mats }); return m; };
   const hullMat = bob(new THREE.MeshStandardMaterial({ roughness: 0.4 }));
   mk(hull, hullMat, spots); mk(cabin, bob(std('#f2f2ee')), spots); const sail = spots.filter(s => s[3] < 0.55); mk(mast, bob(std('#cfcfcf', { metalness: 0.5 })), sail);
   mk(new THREE.BoxGeometry(2.44, 0.38, 3.0).translate(0, 1.55, 0.8), bob(std('#1c262e', { metalness: 0.6, roughness: 0.15 })), spots);   // cabin windows

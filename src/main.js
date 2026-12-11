@@ -1,6 +1,6 @@
 // Vancouver Free Roam: loading, character select, phone, and the main game loop.
 import * as THREE from 'three';
-import { yieldNow } from './core.js';
+import { yieldNow, updateFarHide } from './core.js';
 import { G, renderer, scene, camera, updateSky, endFrameInput, tapped, key, clamp, lockMouse, toXZ, pick, updateFarCull, hemi, biasDecals } from './core.js';
 let decalT = 0;   // anti-flicker sweep for decal materials (see core.js depthBias)
 import { initTerrain, heightAt, cullTreeChunks, updateWater, CITY, isWater, updateChunks, prebuildChunksNear } from './terrain.js';
@@ -118,16 +118,49 @@ async function load() {
 async function warmShaders() {
   camera.position.set(-600 + 2400, 650, -1200); camera.lookAt(0, 80, -900); camera.updateMatrixWorld();   // the menu's first view
   G.hour = 15.5; updateSky(camera.position.clone().setY(0)); biasDecals(scene);   // sky/environment map and decal settings first: they change which shaders are needed
-  const t0 = performance.now(), progs = renderer.info.programs; let done = false;
-  const prevRT = renderer.getRenderTarget(); renderer.setRenderTarget(warmTarget());
-  renderer.compileAsync(scene, camera).then(() => { done = true; }, () => { done = true; });
-  renderer.setRenderTarget(prevRT);
+  const t0 = performance.now(), progs = renderer.info.programs, q = new URLSearchParams(location.search);
+  const mode = q.get('warm') || 'batch', B = +(q.get('wb') || 16);   // test switches: ?warm=all|batch|none, ?wb=N
+  if (mode === 'none') return;
   const hasPar = !!renderer.extensions.get('KHR_parallel_shader_compile');
-  while (!done && performance.now() - t0 < 180000) {
-    await new Promise(r => setTimeout(r, 120));
-    if (hasPar) { let ok = 0; for (const p of progs) if (p.isReady()) ok++; $('loadmsg').textContent = `Getting your graphics card ready… ${ok} / ${progs.length} (only slow the first time)`; $('loadbar').style.width = Math.round(96 + 3 * ok / Math.max(1, progs.length)) + '%'; }
+  const prevRT = renderer.getRenderTarget(); renderer.setRenderTarget(warmTarget());
+  if (mode === 'all') {
+    let done = false;
+    renderer.compileAsync(scene, camera).then(() => { done = true; }, () => { done = true; });
+    renderer.setRenderTarget(prevRT);
+    while (!done && performance.now() - t0 < 180000) await new Promise(r => setTimeout(r, 120));
+  } else {
+    // A few materials at a time: handing the driver every program at once made it compile them all in parallel, and on
+    // Windows each compile thread holds a lot of memory: the graphics process grew by ~3–4 GB (measured 2026-12-11).
+    // Batches keep the page responsive and the memory low; three.js reuses a program when two materials need the same one.
+    const objs = new Map();
+    scene.traverse(o => { if (!o.material) return; for (const m of Array.isArray(o.material) ? o.material : [o.material]) if (!objs.has(m)) objs.set(m, o); });
+    const list = [...objs.values()], total = list.length;
+    const part = { traverse: fn => batch.forEach(fn), traverseVisible() {} };
+    let batch = [];
+    for (let i = 0; i < list.length && performance.now() - t0 < 180000; i += B) {
+      batch = list.slice(i, i + B); const before = progs.length;
+      renderer.setRenderTarget(warmTarget()); renderer.compile(part, camera, scene); renderer.setRenderTarget(prevRT);
+      const fresh = progs.slice(before);
+      while (hasPar && fresh.some(p => !p.isReady())) await new Promise(r => setTimeout(r, 15));
+      $('loadmsg').textContent = `Getting your graphics card ready… ${Math.min(total, i + B)} / ${total} (only slow the first time)`; $('loadbar').style.width = Math.round(96 + 3 * (i + B) / total) + '%';
+      await yieldNow();
+    }
   }
-  window.__shaders = { programs: progs.length, ms: Math.round(performance.now() - t0), parallel: hasPar };
+  window.__shaders = { programs: progs.length, ms: Math.round(performance.now() - t0), parallel: hasPar, mode };
+}
+
+// Player + vehicle physics in steps of at most 1/30 s, so collisions, jumps and driving behave the same on a slow computer
+// (a 10 FPS frame = 3 steps). Key taps and clicks only count in the first step (a tap on F must not get in and out again).
+const DT_MAX = +(new URLSearchParams(location.search).get('dtmax') || 0.1), SUBSTEP = new URLSearchParams(location.search).get('substep') !== '0';   // test switches (old behaviour: ?dtmax=0.05&substep=0)
+function stepMovement(dt) {
+  const n = Math.min(3, Math.max(1, Math.ceil(dt / 0.034 - 1e-6))), h = dt / n;
+  if (n === 1 || !SUBSTEP) { updatePlayer(dt); updateVehicles(dt, player); return; }
+  const taps = [...G.pressed], click = G.mouse.click, mdx = G.mouse.dx, mdy = G.mouse.dy, wheel = G.mouse.wheel;
+  for (let i = 0; i < n; i++) {
+    if (i) { G.pressed.clear(); G.mouse.click = false; G.mouse.dx = G.mouse.dy = 0; G.mouse.wheel = 0; }
+    updatePlayer(h); updateVehicles(h, player);
+  }
+  for (const k of taps) G.pressed.add(k); G.mouse.click = click; G.mouse.dx = mdx; G.mouse.dy = mdy; G.mouse.wheel = wheel;   // the rest of the frame still sees them
 }
 
 // ---------- character select ----------
@@ -211,7 +244,7 @@ function openPhone(tab = phoneTab) {
       <h4>Other</h4><p><label><input id="fpsck" type="checkbox" ${st.fps ? 'checked' : ''}> Show frames per second (FPS)</label></p>
       <p><label><input id="snd" type="checkbox" ${sound.muted ? '' : 'checked'}> Sound on</label></p>
       <h4>Saved game</h4><p>Your game saves by itself every 20 seconds.</p><p style="display:flex;gap:6px;flex-wrap:wrap"><button id="savenow">💾 Save now</button><button id="wipe" style="background:#e53e3e;color:#fff">🗑️ Delete save &amp; start over</button></p>`;
-    body.querySelectorAll('[data-q]').forEach(b => b.onclick = () => { st.quality = b.dataset.q; st.qualityAuto = false; saveSettings(); openPhone('settings'); });
+    body.querySelectorAll('[data-q]').forEach(b => b.onclick = () => { st.quality = b.dataset.q; saveSettings(); openPhone('settings'); });
     $('sens').oninput = e => { st.sens = +e.target.value; $('sensv').textContent = st.sens.toFixed(1); saveSettings(); };
     $('inv').onchange = e => { st.invertY = e.target.checked; saveSettings(); };
     $('adult').onchange = e => { st.adult = e.target.checked; saveSettings(); }; $('constel').onchange = e => { st.constellations = e.target.checked; saveSettings(); };
@@ -350,12 +383,13 @@ const TRAVEL = [['🏙️ Downtown (Canada Place)', 49.2875, -123.1125], ['🚠 
   ['🌋 Mt Baker (Artist Point)', 48.8463, -121.6930, 'You crossed the border (the guard asked about your fruit) and drove up to the snowy volcano.']];
 function loop(now, manual) {
   if (manual !== true) requestAnimationFrame(loop);
-  watchSpeed(now - last);
-  const dt = Math.max(0, Math.min(0.05, (now - last) / 1000)); last = Math.max(last, now); G.dt = dt; fps = fps * 0.95 + (1 / Math.max(dt, 1e-3)) * 0.05;
+  // real time up to 0.1 s per frame (was capped at 0.05 s: below 20 FPS the whole game ran in slow motion, e.g. walking at
+  // 60% speed at 12 FPS on a slow laptop). Movement physics is split into steps of at most ~1/30 s below (substeps).
+  const dt = Math.max(0, Math.min(DT_MAX, (now - last) / 1000)); last = Math.max(last, now); G.dt = dt; fps = fps * 0.95 + (1 / Math.max(dt, 1e-3)) * 0.05;
   if (G.preview) {
     previewAng += dt * 0.03; G.hour = 15.5;
     camera.position.set(-600 + Math.cos(previewAng) * 2400, 650, -1200 + Math.sin(previewAng) * 2400); camera.lookAt(0, 80, -900);
-    updateSky(camera.position.clone().setY(0)); updateWater(dt); updateLandmarks(dt); cullTreeChunks(camera.position.x, camera.position.z); updateChunks(camera.position.x, camera.position.z); updateBuildingTiles(-600, -1200, 8);
+    updateSky(camera.position.clone().setY(0)); updateWater(dt); updateLandmarks(dt); cullTreeChunks(camera.position.x, camera.position.z); updateChunks(camera.position.x, camera.position.z); updateFarHide(camera.position.x, camera.position.z, dt); updateBuildingTiles(-600, -1200, 8);
     renderWorld(); endFrameInput(); return;   // same path as the game (on High: through the bloom composer), so the shaders warmed up at load are the ones used
   }
   if (!player.model) { endFrameInput(); return; }
@@ -378,9 +412,8 @@ function loop(now, manual) {
     autosaveT -= dt; if (autosaveT < 0) { autosaveT = 20; autosave(); }
     updateLifts(dt, player, ui); updateAirport(dt); updateTransit(dt, player); updateWeather(dt, player); updateSeasons(dt, player);
   __mark('updateLifts(dt, player');
-    updatePlayer(dt);
+    stepMovement(dt);
   __mark('updatePlayer(dt);');
-    updateVehicles(dt, player);
   __mark('updateVehicles(dt, pla');
     updateNightLights(player);
   __mark('updateNightLights(play');
@@ -418,9 +451,9 @@ function loop(now, manual) {
   }
   updateCamera(dt); artCamera(camera, dt); rideCamera(camera, dt); qeCamera(camera, dt); gunCamera(camera, dt); droneCamera(camera, dt); storyCamera(camera, dt);
   __mark('updateCamera(dt);');
-  updateSky(player); updateSkyEvents(dt, player); updateCityNight(); updateWater(dt); updateBuildingTiles(player.x, player.z);
+  updateSky(player); __mark('sky'); updateSkyEvents(dt, player); __mark('skyEvents'); updateCityNight(); updateWater(dt); __mark('water+reflection'); updateBuildingTiles(player.x, player.z); __mark('buildingTiles');
   __mark('updateSky(player); upd');
-  cullTreeChunks(player.x, player.z); updateChunks(player.x, player.z); updateFarCull(player.x, player.z);
+  cullTreeChunks(player.x, player.z); updateChunks(player.x, player.z); updateFarCull(player.x, player.z); updateFarHide(camera.position.x, camera.position.z, dt);
   __mark('cullTreeChunks(player.');
   updateSigns(player.x, player.z, dt);
   __mark('updateSigns(player.x, ');
@@ -439,33 +472,14 @@ function loop(now, manual) {
   __mark('renderer.render(scene,');
   endFrameInput();
 }
-// ---------- slow computers (2026-12-03) ----------
-// Automatic step-down: if the game picked the graphics quality itself (first visit online: `qualityAuto`) and it runs below
-// 18 FPS for two 10-second stretches in a row while you play, it drops one level (High → Medium → Low) and says so.
-// Choosing a quality yourself in Phone → Settings switches this off. Hidden tabs, menus and loading don't count.
-const SPEED = { t: 0, n: 0, slow: 0, lastDrop: -1e9 };
-function watchSpeed(ms) {
-  if (!player.model || G.preview || G.paused || G.dialogOpen || document.hidden || ms <= 0 || ms > 1000) { SPEED.t = SPEED.n = 0; return; }
-  SPEED.t += ms; SPEED.n++;
-  if (SPEED.t < 10000) return;
-  const avg = SPEED.n / (SPEED.t / 1000); SPEED.t = SPEED.n = 0;
-  SPEED.slow = avg < 18 ? SPEED.slow + 1 : 0;
-  const st = G.settings, next = { high: 'medium', medium: 'low' }[st?.quality];
-  if (SPEED.slow >= 2 && st.qualityAuto === true && next && performance.now() - SPEED.lastDrop > 60000) {
-    SPEED.slow = 0; SPEED.lastDrop = performance.now(); st.quality = next; saveSettings(); window.__qualityDrops = (window.__qualityDrops || 0) + 1;
-    ui.toast(`🐢 Switched to ${QUALITY[next].name} graphics`, 'The game was running slowly on this computer. Change it any time in Phone (Tab) → Settings.', 6000);
-  }
-}
-window.__speed = SPEED;
 // The graphics card ran out of memory (or its driver restarted): the 3D picture is gone and can't come back by itself.
-// Save, explain in plain words, and offer a one-click reload one quality level lower.
+// Save, explain in plain words, and offer a one-click reload.
 renderer.domElement.addEventListener('webglcontextlost', e => {
   e.preventDefault(); try { if (player.model) autosave(); } catch (err) { /* ignore */ }
   const box = document.createElement('div'); box.className = 'screen'; box.style.zIndex = 99;
-  const lower = { high: 'medium', medium: 'low' }[G.settings?.quality];
-  box.innerHTML = `<div class="card" style="max-width:520px"><h1>Oops, the graphics card <span>gave up</span></h1><p>Your computer's graphics ran out of memory (this can happen with lots of other tabs or apps open). Your game was saved.</p><p style="margin-top:18px"><button id="glreload" style="font-size:17px;padding:10px 18px">${lower ? 'Reload with ' + QUALITY[lower].name + ' graphics' : 'Reload the game'}</button></p></div>`;
+  box.innerHTML = `<div class="card" style="max-width:520px"><h1>Oops, the graphics card <span>gave up</span></h1><p>Your computer's graphics ran out of memory (this can happen with lots of other tabs or apps open). Your game was saved.</p><p style="margin-top:18px"><button id="glreload" style="font-size:17px;padding:10px 18px">Reload the game</button></p></div>`;
   document.body.appendChild(box);
-  box.querySelector('#glreload').onclick = () => { if (lower) { G.settings.quality = lower; G.settings.qualityAuto = false; saveSettings(); } location.reload(); };
+  box.querySelector('#glreload').onclick = () => location.reload();
 }, false);
 // anything that breaks while loading shows up on the loading screen instead of a silent frozen bar
 addEventListener('error', e => { if (!$('loading').classList.contains('hidden')) $('loadmsg').textContent = 'Oops, something broke while loading: ' + (e.message || e.error); });

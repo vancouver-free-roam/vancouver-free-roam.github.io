@@ -1,5 +1,5 @@
 // Interface: messages, dialog, minimap, phone (missions / map / secrets / help).
-import { G, clamp } from './core.js';
+import { G, clamp, yieldNow } from './core.js';
 import { CITY, maskAt, heightAt, DEM_RECT, DEM2_RECT, DEM3_RECT, lakes } from './terrain.js';
 let farMap = null; const FM = 400;
 
@@ -22,7 +22,11 @@ ui.dialog = (name, text, choices = ['OK']) => new Promise(res => {
 let cityMap, regionMap, corridorMap, regionBase, corridorBase;
 import { roadGrid } from './city.js';
 const CM = 3, RM = 12, KM = 40;   // metres per pixel
-export function buildMaps() {
+// async (2026-12-03, load speed): pauses every 96 rows so loading never freezes the page. Each relief map keeps the previous
+// row of heights, so the shading reads the pixel up-left from it instead of asking heightAt a second time (half the work, same picture).
+const mapYield = yieldNow;
+function reliefRow(prev, x0, z, step, w) { const row = new Float32Array(w); for (let i = 0; i < w; i++) row[i] = heightAt(x0 + i * step, z); return row; }
+export async function buildMaps() {
   const M = window.MAP;
   // city detail map
   const w = Math.round((CITY.x1 - CITY.x0) / CM), h = Math.round((CITY.z1 - CITY.z0) / CM);
@@ -43,13 +47,14 @@ export function buildMaps() {
   // region map (mountains)
   const rw = Math.round((DEM_RECT.x1 - DEM_RECT.x0) / RM), rh = Math.round((DEM_RECT.z1 - DEM_RECT.z0) / RM);
   regionMap = document.createElement('canvas'); regionMap.width = rw; regionMap.height = rh; const rg = regionMap.getContext('2d'), ri = rg.createImageData(rw, rh);
-  for (let j = 0; j < rh; j++) for (let i = 0; i < rw; i++) {
-    const x = DEM_RECT.x0 + i * RM, z = DEM_RECT.z0 + j * RM, hh = heightAt(x, z), k = (j * rw + i) * 4;
-    const shade = clamp(1 + (heightAt(x - RM, z - RM) - hh) * 0.02, 0.6, 1.4);
+  let prevR = reliefRow(null, DEM_RECT.x0 - RM, DEM_RECT.z0 - RM, RM, rw + 1), rowR;
+  for (let j = 0; j < rh; j++) { if (j % 96 === 95) await mapYield(); rowR = reliefRow(null, DEM_RECT.x0 - RM, DEM_RECT.z0 + j * RM, RM, rw + 1); for (let i = 0; i < rw; i++) {
+    const k = (j * rw + i) * 4, hh = rowR[i + 1];
+    const shade = clamp(1 + (prevR[i] - hh) * 0.02, 0.6, 1.4);
     let c = hh < -0.5 ? [82, 150, 196] : hh > 1000 ? [245, 247, 250] : hh > 300 ? [120, 160, 110] : [190, 205, 170];
     if (hh >= -0.5) c = c.map(v => clamp(v * shade, 0, 255));
     ri.data[k] = c[0]; ri.data[k + 1] = c[1]; ri.data[k + 2] = c[2]; ri.data[k + 3] = 255;
-  }
+  } prevR = rowR; }
   rg.putImageData(ri, 0, 0);
   rg.drawImage(cityMap, (CITY.x0 - DEM_RECT.x0) / RM, (CITY.z0 - DEM_RECT.z0) / RM, (CITY.x1 - CITY.x0) / RM, (CITY.z1 - CITY.z0) / RM);
   rg.strokeStyle = '#7a7d82'; rg.lineCap = 'butt';
@@ -57,25 +62,27 @@ export function buildMaps() {
   // Sea-to-Sky corridor map (Horseshoe Bay -> Squamish -> Whistler)
   const kw = Math.round((DEM2_RECT.x1 - DEM2_RECT.x0) / KM), kh = Math.round((DEM2_RECT.z1 - DEM2_RECT.z0) / KM);
   corridorMap = document.createElement('canvas'); corridorMap.width = kw; corridorMap.height = kh; const kg = corridorMap.getContext('2d'), ki = kg.createImageData(kw, kh);
-  for (let j = 0; j < kh; j++) for (let i = 0; i < kw; i++) {
-    const x = DEM2_RECT.x0 + i * KM, z = DEM2_RECT.z0 + j * KM, hh = heightAt(x, z), k = (j * kw + i) * 4;
-    const shade = clamp(1 + (heightAt(x - KM, z - KM) - hh) * 0.012, 0.6, 1.4);
+  let prevK = reliefRow(null, DEM2_RECT.x0 - KM, DEM2_RECT.z0 - KM, KM, kw + 1), rowK;
+  for (let j = 0; j < kh; j++) { if (j % 96 === 95) await mapYield(); rowK = reliefRow(null, DEM2_RECT.x0 - KM, DEM2_RECT.z0 + j * KM, KM, kw + 1); for (let i = 0; i < kw; i++) {
+    const k = (j * kw + i) * 4, hh = rowK[i + 1];
+    const shade = clamp(1 + (prevK[i] - hh) * 0.012, 0.6, 1.4);
     let c = hh < -0.5 ? [82, 150, 196] : hh > 1500 ? [245, 247, 250] : hh > 900 ? [205, 215, 205] : hh > 300 ? [120, 160, 110] : [175, 200, 150];
     if (hh >= -0.5) c = c.map(v => clamp(v * shade, 0, 255));
     ki.data[k] = c[0]; ki.data[k + 1] = c[1]; ki.data[k + 2] = c[2]; ki.data[k + 3] = 255;
-  }
+  } prevK = rowK; }
   kg.putImageData(ki, 0, 0);
   // the far world map (Vancouver Island, Gulf Islands, Fraser Valley, Mt Baker, Olympics)
   if (DEM3_RECT.x1 > DEM3_RECT.x0) {
     const fw = Math.round((DEM3_RECT.x1 - DEM3_RECT.x0) / FM), fh = Math.round((DEM3_RECT.z1 - DEM3_RECT.z0) / FM);
     farMap = document.createElement('canvas'); farMap.width = fw; farMap.height = fh; const fg = farMap.getContext('2d'), fi = fg.createImageData(fw, fh);
-    for (let j = 0; j < fh; j++) for (let i = 0; i < fw; i++) {
-      const x = DEM3_RECT.x0 + i * FM, z = DEM3_RECT.z0 + j * FM, hh = heightAt(x, z), k = (j * fw + i) * 4;
-      const shade = clamp(1 + (heightAt(x - FM, z - FM) - hh) * 0.006, 0.6, 1.4);
+    let prevF = reliefRow(null, DEM3_RECT.x0 - FM, DEM3_RECT.z0 - FM, FM, fw + 1), rowF;
+    for (let j = 0; j < fh; j++) { if (j % 96 === 95) await mapYield(); rowF = reliefRow(null, DEM3_RECT.x0 - FM, DEM3_RECT.z0 + j * FM, FM, fw + 1); for (let i = 0; i < fw; i++) {
+      const k = (j * fw + i) * 4, hh = rowF[i + 1];
+      const shade = clamp(1 + (prevF[i] - hh) * 0.006, 0.6, 1.4);
       let c = hh < -0.5 ? [82, 150, 196] : hh > 1900 ? [245, 247, 250] : hh > 1100 ? [205, 215, 205] : hh > 300 ? [120, 160, 110] : [175, 200, 150];
       if (hh >= -0.5) c = c.map(v => clamp(v * shade, 0, 255));
       fi.data[k] = c[0]; fi.data[k + 1] = c[1]; fi.data[k + 2] = c[2]; fi.data[k + 3] = 255;
-    }
+    } prevF = rowF; }
     fg.putImageData(fi, 0, 0);
     fg.font = 'bold 13px Segoe UI'; fg.textAlign = 'center'; fg.fillStyle = '#123'; fg.strokeStyle = 'rgba(255,255,255,0.8)'; fg.lineWidth = 3;
     for (const [n, la, lo] of [['Vancouver', 49.27, -123.10], ['Victoria', 48.43, -123.37], ['Nanaimo', 49.165, -123.94], ['Mt Baker', 48.777, -121.814], ['Whistler', 50.116, -122.957], ['Tofino', 49.153, -125.906], ['Courtenay', 49.69, -124.99], ['Abbotsford', 49.05, -122.31], ['Bellingham', 48.76, -122.48], ['Olympic Mts', 47.80, -123.71], ['Salt Spring', 48.80, -123.50], ['Sechelt', 49.47, -123.76], ['Squamish', 49.70, -123.15]]) {
@@ -148,21 +155,24 @@ function youAreHere(g, X, Z, yaw) {
   g.restore();
   g.font = 'bold 15px Segoe UI'; g.textAlign = 'center'; g.lineWidth = 4; g.strokeStyle = '#fff'; g.strokeText('YOU', X, Z - 24); g.fillStyle = '#c1121f'; g.fillText('YOU', X, Z - 24);
 }
-export function drawBigMap(canvas, pl, markers, onPick, view = 'van') {
-  if (view === 'me') return drawAroundMe(canvas, pl, markers, onPick);
+// opt (ad map pin, 2026-12-09): { center, range, noYou } for the 'me' view, { noYou } for the others
+export function drawBigMap(canvas, pl, markers, onPick, view = 'van', opt = {}) {
+  if (view === 'me') return drawAroundMe(canvas, pl, markers, onPick, opt);
   const g = canvas.getContext('2d'), RR = view === 'van' ? DEM_RECT : view === 'far' && farMap ? DEM3_RECT : DEM2_RECT, img = view === 'van' ? regionMap : view === 'far' && farMap ? farMap : corridorMap;
   canvas.height = Math.round(canvas.width * (RR.z1 - RR.z0) / (RR.x1 - RR.x0)); const W = canvas.width, H = canvas.height;
   g.drawImage(img, 0, 0, W, H);
   const sx = W / (RR.x1 - RR.x0), sz = H / (RR.z1 - RR.z0);
   const X = x => (x - RR.x0) * sx, Z = z => (z - RR.z0) * sz;
   for (const m of markers) { g.font = '14px Segoe UI Emoji'; g.textAlign = 'center'; g.textBaseline = 'middle'; if (m.icon) g.fillText(m.icon, X(m.x), Z(m.z)); else { g.fillStyle = m.color || '#ffd45c'; g.beginPath(); g.arc(X(m.x), Z(m.z), 4, 0, 7); g.fill(); } }
-  youAreHere(g, X(pl.x), Z(pl.z), pl.yaw || 0);
+  if (!opt.noYou) youAreHere(g, X(pl.x), Z(pl.z), pl.yaw || 0);
   canvas.onclick = e => { const r = canvas.getBoundingClientRect(); const x = RR.x0 + (e.clientX - r.left) / r.width * (RR.x1 - RR.x0), z = RR.z0 + (e.clientY - r.top) / r.height * (RR.z1 - RR.z0); onPick(x, z); };
 }
 
 // zoomed-in map around the player: the best background image for where you are + every street drawn sharp + street names
-function drawAroundMe(canvas, pl, markers, onPick) {
-  const g = canvas.getContext('2d'), W = canvas.width; canvas.height = W; const range = 2400, s = W / range, x0 = pl.x - range / 2, z0 = pl.z - range / 2;
+// opt.center: centre the view somewhere other than the player; opt.range: metres across (default 2400)
+function drawAroundMe(canvas, me, markers, onPick, opt = {}) {
+  const pl = opt.center || me;
+  const g = canvas.getContext('2d'), W = canvas.width; canvas.height = W; const range = opt.range || 2400, s = W / range, x0 = pl.x - range / 2, z0 = pl.z - range / 2;
   const inR = (R0, m = 0) => pl.x > R0.x0 + m && pl.x < R0.x1 - m && pl.z > R0.z0 + m && pl.z < R0.z1 - m;
   g.fillStyle = '#5296c4'; g.fillRect(0, 0, W, W);
   const src = inR(CITY, range / 2 + 20) ? [cityMap, CITY, CM] : inR(DEM_RECT, range / 2) ? [regionBase || regionMap, DEM_RECT, RM] : inR(DEM2_RECT, 300) ? [corridorBase || corridorMap, DEM2_RECT, KM] : [farMap || corridorMap, farMap ? DEM3_RECT : DEM2_RECT, farMap ? FM : KM];
@@ -182,9 +192,9 @@ function drawAroundMe(canvas, pl, markers, onPick) {
   for (const [n, { e }] of best) { const ax = X(M.nodes[e.a * 2]), az = Z(M.nodes[e.a * 2 + 1]), bx = X(M.nodes[e.b * 2]), bz = Z(M.nodes[e.b * 2 + 1]); const mx = (ax + bx) / 2, mz = (az + bz) / 2; if (mx < 20 || mz < 20 || mx > W - 20 || mz > W - 20 || Math.hypot(bx - ax, bz - az) < 40) continue; let ang = Math.atan2(bz - az, bx - ax); if (ang > Math.PI / 2) ang -= Math.PI; if (ang < -Math.PI / 2) ang += Math.PI; g.save(); g.translate(mx, mz); g.rotate(ang); g.lineWidth = 3; g.strokeStyle = 'rgba(255,255,255,0.9)'; g.strokeText(M.names[n], 0, 0); g.fillStyle = '#333'; g.fillText(M.names[n], 0, 0); g.restore(); }
   for (const m of markers) { const mx = X(m.x), mz = Z(m.z); if (mx < 0 || mz < 0 || mx > W || mz > W) continue; g.font = '18px Segoe UI Emoji'; if (m.icon) g.fillText(m.icon, mx, mz); else { g.fillStyle = m.color || '#ffd45c'; g.beginPath(); g.arc(mx, mz, 6, 0, 7); g.fill(); g.strokeStyle = '#000'; g.lineWidth = 1.5; g.stroke(); } }
   // scale bar + north
-  g.fillStyle = 'rgba(255,255,255,0.85)'; g.fillRect(14, W - 34, 210, 24); g.fillStyle = '#222'; g.fillRect(20, W - 18, 500 * s, 4); g.font = '12px Segoe UI'; g.textAlign = 'left'; g.fillText('500 m', 26 + 500 * s, W - 16);
+  g.fillStyle = 'rgba(255,255,255,0.85)'; const sb = range > 1500 ? 500 : 100; g.fillRect(14, W - 34, sb * s + 70, 24); g.fillStyle = '#222'; g.fillRect(20, W - 18, sb * s, 4); g.font = '12px Segoe UI'; g.textAlign = 'left'; g.fillText(sb + ' m', 26 + sb * s, W - 16);
   g.font = 'bold 16px Segoe UI'; g.textAlign = 'center'; g.lineWidth = 4; g.strokeStyle = '#fff'; g.strokeText('N ↑', W - 30, 26); g.fillStyle = '#222'; g.fillText('N ↑', W - 30, 26);
-  youAreHere(g, W / 2, W / 2, pl.yaw || 0);
+  if (!opt.noYou) { const yx = X(me.x), yz = Z(me.z); if (yx > 0 && yz > 0 && yx < W && yz < W) youAreHere(g, yx, yz, me.yaw || 0); }
   canvas.onclick = e => { const r = canvas.getBoundingClientRect(); onPick(x0 + (e.clientX - r.left) / r.width * range, z0 + (e.clientY - r.top) / r.height * range); };
 }
 

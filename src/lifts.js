@@ -4,7 +4,7 @@
 // stations at both ends (bullwheel, roof, loading deck; enclosed glass terminals for gondolas), hanging cabins with grips and
 // hanger arms, and chairs with backrests + safety bars. Everything repeated is instanced (a handful of draw calls in total).
 import * as THREE from 'three';
-import { G, scene, std, tapped } from './core.js';
+import { G, scene, std, tapped, byCell, hideBeyond } from './core.js';
 import { heightAt, groundY } from './terrain.js';
 import { setColliders } from './colliders.js';
 import { buildingAt, walkY } from './city.js';
@@ -100,11 +100,12 @@ function stationParts(C, gondola) {
     L, w,
   };
 }
-function instanced(geo, mat, list, shadow = true) {
-  if (!list.length) return null;
-  const m = new THREE.InstancedMesh(geo, mat, list.length), o = new THREE.Object3D();
-  list.forEach((t, i) => { o.position.set(t[0], t[1], t[2]); o.rotation.set(t[4] || 0, t[3] || 0, 0, 'YXZ'); o.scale.set(t[5] ?? 1, t[6] ?? 1, t[7] ?? 1); o.updateMatrix(); m.setMatrixAt(i, o.matrix); });
-  m.castShadow = shadow; m.receiveShadow = true; m.computeBoundingSphere(); scene.add(m); return m;
+function instanced(geo, mat, all, shadow = true, far = 9000) {   // one mesh per 1.5 km cell (core.js byCell): far lifts aren't drawn every frame
+  for (const list of byCell(all, t => [t[0], t[2]], 1500)) {
+    const m = new THREE.InstancedMesh(geo, mat, list.length), o = new THREE.Object3D();
+    list.forEach((t, i) => { o.position.set(t[0], t[1], t[2]); o.rotation.set(t[4] || 0, t[3] || 0, 0, 'YXZ'); o.scale.set(t[5] ?? 1, t[6] ?? 1, t[7] ?? 1); o.updateMatrix(); m.setMatrixAt(i, o.matrix); });
+    m.castShadow = shadow; m.receiveShadow = true; m.computeBoundingSphere(); scene.add(m); hideBeyond(m, far);
+  }
 }
 
 export function initLifts() {
@@ -154,7 +155,7 @@ export function initLifts() {
   }
   instanced(columnGeo, steel, cols);
   for (const k of ['gondola', 'chair']) instanced(headGeo(CFG[k]), darkSteel, heads[k]);
-  instanced(ropeGeo, ropeM, ropes, false);
+  instanced(ropeGeo, ropeM, ropes, false, 4000);
   for (const k of ['gondola', 'chair']) { const sp = stationParts(CFG[k], k === 'gondola'); instanced(sp.deck, concrete, st[k].deck); instanced(sp.frame, steel, st[k].frame); instanced(sp.wheel, darkSteel, st[k].wheel); instanced(sp.roof, roofM, st[k].roof); if (sp.glass) instanced(sp.glass, glassM, st[k].glass); instanced(sp.hut, woodM, st[k].hut); }
   setColliders('lifts', coll);
 }
