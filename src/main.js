@@ -136,12 +136,17 @@ async function warmShaders() {
     scene.traverse(o => { if (!o.material) return; for (const m of Array.isArray(o.material) ? o.material : [o.material]) if (!objs.has(m)) objs.set(m, o); });
     const list = [...objs.values()], total = list.length;
     const part = { traverse: fn => batch.forEach(fn), traverseVisible() {} };
-    let batch = [];
+    // three.js compile() walks the whole target scene on every call just to find the lights (284 batches x the whole
+    // city = 20 s, 2026-12-11). Find the visible lights once; this stand-in shares fog/environment with the real scene.
+    const lights = []; scene.traverseVisible(o => { if (o.isLight) lights.push(o); });
+    const lightScene = Object.create(scene); lightScene.traverseVisible = fn => lights.forEach(fn);
+    let batch = [], pending = [];
     for (let i = 0; i < list.length && performance.now() - t0 < 180000; i += B) {
       batch = list.slice(i, i + B); const before = progs.length;
-      renderer.setRenderTarget(warmTarget()); renderer.compile(part, camera, scene); renderer.setRenderTarget(prevRT);
-      const fresh = progs.slice(before);
-      while (hasPar && fresh.some(p => !p.isReady())) await new Promise(r => setTimeout(r, 15));
+      renderer.setRenderTarget(warmTarget()); renderer.compile(part, camera, lightScene); renderer.setRenderTarget(prevRT);
+      // wait only once B NEW programs are compiling (most batches reuse programs: ~7 waits instead of ~70). ?warm=batch = old way
+      pending.push(...progs.slice(before));
+      if (hasPar && (mode === 'batch' || pending.length >= B || i + B >= list.length)) { while (pending.some(p => !p.isReady())) await new Promise(r => setTimeout(r, 15)); pending = []; }
       $('loadmsg').textContent = `Getting your graphics card ready… ${Math.min(total, i + B)} / ${total} (only slow the first time)`; $('loadbar').style.width = Math.round(96 + 3 * (i + B) / total) + '%';
       await yieldNow();
     }
@@ -154,7 +159,7 @@ async function warmShaders() {
 const DT_MAX = +(new URLSearchParams(location.search).get('dtmax') || 0.1), SUBSTEP = new URLSearchParams(location.search).get('substep') !== '0';   // test switches (old behaviour: ?dtmax=0.05&substep=0)
 function stepMovement(dt) {
   const n = Math.min(3, Math.max(1, Math.ceil(dt / 0.034 - 1e-6))), h = dt / n;
-  if (n === 1 || !SUBSTEP) { updatePlayer(dt); updateVehicles(dt, player); return; }
+  if (n === 1 || !(window.__substep ?? SUBSTEP)) { updatePlayer(dt); updateVehicles(dt, player); return; }
   const taps = [...G.pressed], click = G.mouse.click, mdx = G.mouse.dx, mdy = G.mouse.dy, wheel = G.mouse.wheel;
   for (let i = 0; i < n; i++) {
     if (i) { G.pressed.clear(); G.mouse.click = false; G.mouse.dx = G.mouse.dy = 0; G.mouse.wheel = 0; }

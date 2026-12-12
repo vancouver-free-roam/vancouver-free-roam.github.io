@@ -100,6 +100,7 @@ player.exitVehicle = function (force) {
 // ---------- on-foot movement ----------
 function moveOnFoot(dt) {
   const m = player.model.st;
+  if (player.droneOn) { player.running = false; m.kind = 'phone'; m.amp = 0; player.model.grp.position.set(player.x, player.y, player.z); player.model.pose(dt); return; }   // flying a drone: stand still holding the remote (drones.js)
   let sprint = 0;
   let ix = (key('KeyD') || key('ArrowRight') ? 1 : 0) - (key('KeyA') || key('ArrowLeft') ? 1 : 0);
   let iz = (key('KeyW') || key('ArrowUp') ? 1 : 0) - (key('KeyS') || key('ArrowDown') ? 1 : 0);
@@ -245,7 +246,7 @@ export function updatePlayer(dt) {
   if (isRiding()) { const st = player.model.st; st.kind = 'sitcar'; st.amp = 0; player.model.grp.visible = true; player.model.grp.position.set(player.x, player.y, player.z); player.model.pose(dt); return; }
   player.health = Math.min(100, player.health + dt * 1.5);
   const v = player.vehicle;
-  if (tapped('KeyF')) {
+  if (tapped('KeyF') && !player.droneOn) {   // droneOn: F = land the drone (drones.js)
     if (v) player.exitVehicle();
     else {
       const nv = nearestVehicle(player.x, player.z, player.y);
@@ -346,7 +347,7 @@ export function updateCamera(dt) {
   const sens = G.settings?.sens ?? 1, inv = G.settings?.invertY ? -1 : 1;
   G.camYaw -= G.mouse.dx * 0.0025 * sens; G.camPitch = clamp(G.camPitch + G.mouse.dy * 0.0022 * sens * inv, -0.35, 1.35);
   G.camDist = clamp(G.camDist + G.mouse.wheel * 1.2, 2.5, 60);
-  if (tapped('KeyC') && !G.dialogOpen && !player.transit) { camMode = (camMode + 1) % 4; ui.toast(CAM_MODES[camMode], 'Press C to switch camera', 1500); }
+  if (tapped('KeyC') && !G.dialogOpen && !player.transit && !player.droneOn) { camMode = (camMode + 1) % 4; ui.toast(CAM_MODES[camMode], 'Press C to switch camera', 1500); }
   const v = player.vehicle, air = !!v && !player.transit && (v.d.kind === 'plane' || v.d.kind === 'heli');
   // first-person: hide your own body (put it back when you switch away)
   if (camMode === 2 && !player.transit) { player.model.grp.visible = false; fpHidden = true; }
@@ -382,7 +383,8 @@ export function updateCamera(dt) {
     } else if (camera.fov !== 65) { camera.fov += (65 - camera.fov) * Math.min(1, dt * 3); if (Math.abs(camera.fov - 65) < 0.05) camera.fov = 65; camera.updateProjectionMatrix(); }
     // aircraft: the swing behind a turn is solved exactly for the turn rate (lags ω/2.5 whatever the frame length);
     // the plain per-frame ease lagged by a frame-length-dependent amount, so turns at uneven frame times shook the view
-    const yawW = air && camFollowYaw !== null && dt > 0 && !window.__noCamCarry ? clamp(wrapAngle(v.yaw - camFollowYaw) / dt, -3, 3) : null; camFollowYaw = air ? v.yaw : null;
+    const carry = !window.__noCamCarry && (air || !window.__noGroundCarry);   // cars/bikes/boats too (2026-12-12: same frame-length shake on the ground)
+    const yawW = carry && camFollowYaw !== null && dt > 0 && !window.__noCamCarry ? clamp(wrapAngle(v.yaw - camFollowYaw) / dt, -3, 3) : null; camFollowYaw = carry ? v.yaw : null;
     if (G.t - lastMouse > 1.2 && (v.speedAbs > 2 || v.d.kind === 'plane')) { if (yawW !== null) { const e = wrapAngle(G.camYaw - (v.yaw - yawW * dt)); G.camYaw = v.yaw - yawW / 2.5 + (e + yawW / 2.5) * Math.exp(-2.5 * dt); } else G.camYaw += wrapAngle(v.yaw - G.camYaw) * Math.min(1, dt * 2.5); G.camPitch += ((v.d.kind === 'plane' ? 0.18 - v.pitch * 0.5 : 0.22) - G.camPitch) * Math.min(1, dt * 1.5); }
   } else if (player.board && G.t - lastMouse > 1) G.camYaw += wrapAngle(player.yaw - G.camYaw) * Math.min(1, dt * 2);
   // the camera's height follows a SMOOTHED copy of yours, so little road bumps, curbs and kerb edges don't shake the view
@@ -404,7 +406,7 @@ export function updateCamera(dt) {
   // aircraft: straight onto the spot (no extra ease). The ease trailed both the plane's movement AND the camera
   // circling round it in a turn by a frame-length-dependent gap = the "whole screen jerks at some angles" bug.
   // The view is already smooth: yaw follow, camSmoothY and camFrac each ease on their own.
-  const airSnap = air && !window.__noCamCarry;
+  const airSnap = !window.__noCamCarry && (air || (v && !window.__noGroundCarry));   // ground vehicles: same fix (Dav 2026-12-12: shaking when riding)
   camera.position.lerp(camPos, moving && !airSnap ? Math.min(1, dt * 12) : 1);
   camera.lookAt(camTarget);
 }
