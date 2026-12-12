@@ -10,7 +10,7 @@ export const SEASONS = {
   spring: { name: 'Spring', icon: '🌸', rise: 6.3, len: 13.3, peak: 50, snow: 950, city: 0 },
   summer: { name: 'Summer', icon: '☀️', rise: 5.2, len: 16.0, peak: 62, snow: 1750, city: 0 },
   fall:   { name: 'Fall', icon: '🍂', rise: 7.1, len: 10.9, peak: 36, snow: 1350, city: 0 },
-  winter: { name: 'Winter', icon: '❄️', rise: 8.0, len: 8.4, peak: 18, snow: 380, city: 1 },
+  winter: { name: 'Winter', icon: '❄️', rise: 8.0, len: 8.4, peak: 18, snow: 650, city: 1 },   // snow 650 (was 380): Dav's LIONS winter photos show dark forest below ~600-800 m, white above
 };
 const ORDER = ['spring', 'summer', 'fall', 'winter'];
 export const S = { auto: true, days: 0, lastHour: 0 };
@@ -29,7 +29,7 @@ export function setSeason(s, { quiet = false, manual = false } = {}) {
   G.doy = s === realSeason() ? today : { spring: 110, summer: 201, fall: 293, winter: 20 }[s];
   if (G.year == null || s === realSeason()) G.year = new Date().getFullYear();   // the sky (astro.js) uses the real calendar year too
   G.season = s; G.sunRise = P.rise; G.dayLen = P.len; G.sunPeak = P.peak; G.snowLine = P.snow;
-  SNOW_U.city.value = P.city;
+  SNOW_U.city.value = P.city; SNOW_U.fall.value = s === 'fall' ? 1 : 0;   // red alpine heather/blueberry (terrain.js)
   recolorTrees();
   for (const [k, list] of Object.entries(seasonProps)) for (const o of list) o.visible = k === s;
   if (!quiet) ui.toast(P.icon + ' ' + P.name + ' in Vancouver', {

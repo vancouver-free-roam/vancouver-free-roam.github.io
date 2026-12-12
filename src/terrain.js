@@ -248,15 +248,40 @@ export function maskAt(x, z) {
   return mask[j * CITY.w + i];
 }
 // The Lions are near-vertical granite domes; the 20 m survey data rounds them into gentle humps.
-// Sculpt each summit back into a steep dome that reaches its real height (West 1654 m, East 1606 m).
-const LIONS = [[49.4576, -123.1863, 1654, 150], [49.4561, -123.1810, 1606, 135]].map(([la, lo, top, R]) => { const [x, z] = toXZ(la, lo); return { x, z, top, R, base: null }; });
+// Sculpted from Dav's LIONS photo folder (2026-12-12, ~100 photos, all angles/seasons): two separate rounded granite
+// "thumbs" on the ridge, not round drums. West Lion = the fat, bulging dome (rounded crown, walls that bulge out and
+// fall near-vertical); East Lion = slimmer, more pointed, leaning a little west. Elongated footprints, vertical gullies
+// down the walls, a talus apron that meets the real ground at the foot (sampled along each ray, so no step or moat).
+// lean: summit offset (m, x east / z south); a/b: footprint half-axes (m); rot: footprint turn (rad); crown: rounded
+// dome (bullet tip) share of the height; p: pointiness (0 = round dome, 1 = cone)
+const LIONS = [[49.4576, -123.1863, 1654, 95, 140, 0.35, 8, 4, 0.5, 0], [49.4561, -123.1810, 1606, 72, 108, -0.25, -14, -6, 0.55, 0.45]].map(([la, lo, top, a, b, rot, lx, lz, crown, p]) => { const [x, z] = toXZ(la, lo); return { x, z, top, a, b, rot, lx, lz, crown, p, R: Math.max(a, b) * 1.18 }; });
+function lionT(L, x, z, k) {   // elliptical distance from the (leaning) axis; k = 0 at the foot, 1 at the summit
+  const dx = x - L.x - L.lx * k, dz = z - L.z - L.lz * k, c = Math.cos(L.rot), s = Math.sin(L.rot);
+  const u = dx * c - dz * s, v = dx * s + dz * c, ang = Math.atan2(v, u);
+  const g = 1 + 0.07 * Math.sin(5 * ang + L.top) + 0.035 * Math.sin(13 * ang + 1.7) + 0.02 * Math.sin(29 * ang + 0.4);   // buttresses + gullies
+  return { t: Math.hypot(u / L.a, v / L.b) / g, ang };
+}
+const s01 = t => t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t);
 function lionDome(x, z, h) {
   for (const L of LIONS) {
-    const dx = x - L.x, dz = z - L.z; if (dx * dx + dz * dz > L.R * L.R) continue;
-    if (L.base === null) { let s = 0; for (let a = 0; a < 6.28; a += 0.4) s += demH(L.x + Math.cos(a) * L.R, L.z + Math.sin(a) * L.R); L.base = s / 16; }
-    const t = Math.sqrt(dx * dx + dz * dz) / L.R, dome = L.top - (L.top - L.base) * Math.pow(t, 4.5);
-    h = Math.max(h, dome);
+    const dx = x - L.x, dz = z - L.z; if (dx * dx + dz * dz > L.R * L.R * 1.6) continue;
+    let { t } = lionT(L, x, z, 0); if (t >= 1.12) continue;
+    t = lionT(L, x, z, Math.max(0, 1 - t)).t;   // the summit sits off-centre (lean): measure from the leaning axis
+    if (t >= 1.12) continue;
+    // ground at the foot along this ray (the tower meets the real slope there, whatever side it is)
+    const fx = L.x + (x - L.x) / Math.max(t, 0.05), fz = L.z + (z - L.z) / Math.max(t, 0.05), foot = Math.min(demH(fx, fz), L.top - 60), H = L.top - foot;
+    const c = 0.84, w = 0.93;   // dome edge, wall foot (fractions of the footprint)
+    let drop;
+    if (t < c) { const u = t / c; drop = L.crown * ((1 - Math.sqrt(Math.max(0, 1 - u * u))) * (1 - L.p) + u * L.p); }   // a bullet: rounded dome (West) / part cone (East)
+    else if (t < w) drop = L.crown + (0.9 - L.crown) * Math.pow((t - c) / (w - c), 0.8);               // near-vertical walls below the dome
+    else drop = 0.9 + 0.1 * s01((t - w) / 0.19);                                                        // talus apron down to the real ground
+    const dome = L.top - H * drop;
+    if (t < 0.95) h = dome; else h = Math.max(h, dome) * s01((1.12 - t) / 0.17) + h * (1 - s01((1.12 - t) / 0.17));   // replace the survey's soft hump, blend out at the foot
   }
+  // the notch between them: every photo shows a deep V gap, the East Lion standing clear of the West (the survey filled it in)
+  { const A = LIONS[0], B = LIONS[1], ex = B.x - A.x, ez = B.z - A.z, L2 = ex * ex + ez * ez, u = ((x - A.x) * ex + (z - A.z) * ez) / L2;
+    if (u > 0.15 && u < 0.85) { const len = Math.sqrt(L2), perp = Math.abs((x - A.x) * ez - (z - A.z) * ex) / len;
+      if (perp < 160) h = Math.min(h, 1462 + Math.abs(u - 0.47) * len * 1.8 + perp * 0.9); } }
   return h;
 }
 export function heightAt(x, z) {
@@ -311,7 +336,7 @@ export const PARK_GLSL = (() => { const v = R => `vec4(${R.x0.toFixed(1)}, ${R.z
   return `float inPark(vec3 p) { vec4 gR = ${v(GARI_RECT)}, jR = ${v(JOFFRE_RECT)}; return min(1.0, ${inR('gR')} + ${inR('jR')}); }
 float parkSnow(vec3 p, float line) { return line + inPark(p) * step(1500.0, line) * 750.0; }
 `; })();
-export const SNOW_U = { line: { value: 930 }, city: { value: 0 } };
+export const SNOW_U = { line: { value: 930 }, city: { value: 0 }, fall: { value: 0 } };   // fall: alpine heather/blueberry turns red (seasons.js)
 // aerial perspective: far ridges fade into a cool blue-grey (greyer under cloud, dark at night) — set in updateWater
 export const HAZE = { value: new THREE.Color(0.42, 0.52, 0.64) };
 // Aerial perspective, done AFTER lighting (like real air, it adds its own light): nearer ridges sink into a deep blue-green
@@ -321,8 +346,9 @@ export const HAZE = { value: new THREE.Color(0.42, 0.52, 0.64) };
 export const HAZE_U = { uRidge: { value: new THREE.Color(0.05, 0.08, 0.12) }, uRidgeK: { value: 0.6 }, uAlpen: { value: new THREE.Color(0, 0, 0) } };
 export const AERIAL_GLSL = `uniform vec3 uRidge; uniform float uRidgeK;
 vec3 aerial(vec3 c, vec3 wp) { float d = distance(cameraPosition, wp), alt = exp(-max(wp.y, 0.0) / 2000.0);
-  c = mix(c, uRidge, smoothstep(1200.0, 4500.0, d) * (1.0 - exp(-d / 6500.0)) * uRidgeK * (0.5 + 0.5 * alt));   // ridges 5–15 km away turn deep blue-green, each farther one bluer (was a faint linear ramp: flat green mountains)
-  return mix(c, uHaze, smoothstep(7000.0, 90000.0, d) * 0.88 * alt); }
+  float lum = dot(c, vec3(0.3, 0.59, 0.11)), keep = smoothstep(0.25, 1.6, lum);   // bright snow keeps its white (LIONS photos)
+  c = mix(c, uRidge, smoothstep(1200.0, 4500.0, d) * (1.0 - exp(-d / 6500.0)) * uRidgeK * (0.5 + 0.5 * alt) * (1.0 - 0.75 * keep));   // ridges 5–15 km away turn deep blue-green, each farther one bluer (was a faint linear ramp: flat green mountains)
+  return mix(c, uHaze, smoothstep(7000.0, 90000.0, d) * 0.88 * alt * (1.0 - 0.35 * keep)); }
 `;
 export function aerialShader(sh, wp) {   // after addSnowShader-style setup: haze the final colour before tone mapping
   sh.uniforms.uRidge = HAZE_U.uRidge; sh.uniforms.uRidgeK = HAZE_U.uRidgeK; sh.uniforms.uHaze = HAZE;
@@ -330,9 +356,9 @@ export function aerialShader(sh, wp) {   // after addSnowShader-style setup: haz
 }
 export function addSnowShader(mat, mode) {
   mat.onBeforeCompile = sh => {
-    sh.uniforms.uSnowLine = SNOW_U.line; sh.uniforms.uCitySnow = SNOW_U.city; sh.uniforms.uHaze = HAZE; sh.uniforms.uWT = WATER_T; sh.uniforms.uAlpen = HAZE_U.uAlpen; sh.uniforms.uRidge = HAZE_U.uRidge; sh.uniforms.uRidgeK = HAZE_U.uRidgeK;
+    sh.uniforms.uSnowLine = SNOW_U.line; sh.uniforms.uCitySnow = SNOW_U.city; sh.uniforms.uFall = SNOW_U.fall; sh.uniforms.uHaze = HAZE; sh.uniforms.uWT = WATER_T; sh.uniforms.uAlpen = HAZE_U.uAlpen; sh.uniforms.uRidge = HAZE_U.uRidge; sh.uniforms.uRidgeK = HAZE_U.uRidgeK;
     sh.vertexShader = 'varying vec3 vSW;\nvarying vec3 vSN;\n' + sh.vertexShader.replace('#include <project_vertex>', '#include <project_vertex>\n vSW = (modelMatrix * vec4(transformed, 1.0)).xyz; vSN = normalize(mat3(modelMatrix) * objectNormal);');
-    sh.fragmentShader = `varying vec3 vSW; varying vec3 vSN; uniform float uSnowLine; uniform float uCitySnow; uniform vec3 uHaze; uniform float uWT; uniform vec3 uAlpen;
+    sh.fragmentShader = `varying vec3 vSW; varying vec3 vSN; uniform float uSnowLine; uniform float uCitySnow; uniform float uFall; uniform vec3 uHaze; uniform float uWT; uniform vec3 uAlpen;
 ${AERIAL_GLSL}
 ${PARK_GLSL}
 float sHash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -343,7 +369,10 @@ float sNoise(vec2 p){ vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 - 2
       float ice = ${mode === 'mountain' ? 'smoothstep(0.6, 0.74, min(diffuseColor.r, diffuseColor.b))' : '0.0'};   // glacier ice (painted bright blue-white in mountainColor)
       ${mode === 'mountain' ? `diffuseColor.rgb *= mix(0.72 + 0.56 * dn, 0.94 + 0.12 * dn, ice);
       float steep = 1.0 - smoothstep(0.52, 0.82, vSN.y);
-      vec3 rock = vec3(0.25, 0.24, 0.23) * (0.7 + 0.6 * sNoise(vec2(vSW.x * 0.04 + vSW.z * 0.04, vSW.y * 0.45)));
+      vec3 rock = vec3(0.33, 0.325, 0.31) * (0.75 + 0.45 * sNoise(vec2(vSW.x * 0.04 + vSW.z * 0.04, vSW.y * 0.45)));   // granite (Dav's LIONS photos): pale-mid grey...
+      { float hz = (vSW.x + vSW.z) * 0.7071, strk = sNoise(vec2(hz * 0.3, vSW.y * 0.011)) * 0.65 + sNoise(vec2(hz * 1.4, vSW.y * 0.04)) * 0.35;
+        rock *= 1.0 - 0.5 * smoothstep(0.55, 0.85, strk);   // ...with dark water/lichen streaks running straight down the faces
+        rock *= 1.0 - 0.35 * smoothstep(0.9, 0.98, sNoise(vec2((vSW.x - vSW.z) * 0.5, vSW.y * 0.06))); }   // and cracks
       float dk = 1.0 - smoothstep(0.05, 0.12, max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b)));   // already-dark lava (the Black Tusk) stays dark on its cliffs
       diffuseColor.rgb = mix(diffuseColor.rgb, rock * mix(1.0, 0.3, dk), steep * 0.85 * (1.0 - ice * 0.9));
       // crevasses: dark blue cracks across the flow where the ice runs steeper, seracs in the icefalls
@@ -387,12 +416,24 @@ float sNoise(vec2 p){ vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 - 2
       ${mode === 'mountain' ? `float permL = mix(2100.0, 2800.0, inPark(vSW));   // in the two parks the mapped glaciers carry the year-round ice, so dark summer ridges show (Panorama Ridge, the Tusk)` : ''}
       float snowA = ${mode === 'mountain' ? 'smoothstep(min(parkSnow(vSW, uSnowLine), permL) - 60.0, min(parkSnow(vSW, uSnowLine), permL) + 60.0, vSW.y + (sn - 0.5) * 200.0) * smoothstep(0.42, 0.68, vSN.y + smoothstep(1800.0, 2600.0, vSW.y) * 0.15)' : '0.0'};
       ${mode === 'mountain' ? `snowA = max(snowA, smoothstep(0.74, 0.8, sNoise(vSW.xz * 0.009) * 0.7 + sNoise(vSW.xz * 0.04) * 0.3) * smoothstep(1950.0, 2250.0, vSW.y) * smoothstep(0.55, 0.85, vSN.y) * (0.35 + 0.65 * smoothstep(0.1, -0.3, vSN.z)));   // late-lying snow patches in the alpine (all summer above ~1,800 m)` : ''}
-      snowA = max(snowA, uCitySnow * smoothstep(0.7, 0.92, vSN.y) * smoothstep(0.2, 0.5, sn) * step(0.5, vSW.y));
+      snowA = max(snowA, uCitySnow * smoothstep(0.7, 0.92, vSN.y) * smoothstep(0.2, 0.5, sn) * step(0.5, vSW.y)${mode === 'mountain' ? ' * (1.0 - smoothstep(180.0, 320.0, vSW.y))' : ''});   // mountains: winter city snow only in the low towns; forested slopes stay dark down there (LIONS photos)
+      ${mode === 'mountain' ? `// snow caught on ledges and in cracks of cliffs above the snow line (bare walls with white streaks, never a clean sheet)
+      { float above = smoothstep(min(parkSnow(vSW, uSnowLine), permL) - 60.0, min(parkSnow(vSW, uSnowLine), permL) + 120.0, vSW.y + (sn - 0.5) * 200.0);
+        float hz2 = (vSW.x + vSW.z) * 0.7071, led = sNoise(vec2(hz2 * 0.09, vSW.y * 0.16)) * 0.55 + sNoise(vec2(hz2 * 0.6, vSW.y * 0.05)) * 0.45;
+        snowA = max(snowA, above * smoothstep(0.5, 0.72, led) * (1.0 - smoothstep(0.42, 0.68, vSN.y)) * smoothstep(0.05, 0.25, vSN.y) * 0.9); }` : ''}
       vec3 snowC = vec3(0.9, 0.92, 0.96);
       ${mode === 'mountain' ? `// snowy forest below the tree line: from afar it's white speckled with dark tree tops ("snow ghosts"), not a clean sheet
       { float trees = 1.0 - smoothstep(1250.0, 1650.0, vSW.y + (sn - 0.5) * 250.0);
         float spk = sNoise(vSW.xz * 0.21) * 0.55 + sNoise(vSW.xz * 0.9) * 0.45;
         snowC = mix(snowC, vec3(0.2, 0.25, 0.24), trees * (0.18 + 0.42 * smoothstep(0.35, 0.8, spk))); }` : ''}
+      ${mode === 'mountain' ? `// subalpine (LIONS photos): dark clumps of stunted fir and grey rock outcrops break up the heather, never a smooth lawn
+      { float kz = smoothstep(0.005, 0.04, diffuseColor.g - diffuseColor.b) * smoothstep(1080.0, 1250.0, vSW.y) * (1.0 - smoothstep(1650.0, 1850.0, vSW.y));
+        float cl = sNoise(vSW.xz * 0.035) * 0.55 + sNoise(vSW.xz * 0.16) * 0.3 + sNoise(vSW.xz * 0.7) * 0.15;
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.03, 0.052, 0.033) * (0.8 + 0.4 * dn), kz * smoothstep(0.48, 0.66, cl) * 0.9 * (1.0 - smoothstep(1500.0, 1800.0, vSW.y)));
+        diffuseColor.rgb = mix(diffuseColor.rgb, rock * 1.1, kz * smoothstep(0.78, 0.9, sNoise(vSW.xz * 0.05 + 9.0) * 0.7 + sNoise(vSW.xz * 0.3) * 0.3) * 0.75); }` : ''}
+      ${mode === 'mountain' ? `{ float mG = smoothstep(0.005, 0.04, diffuseColor.g - diffuseColor.b) * smoothstep(1150.0, 1350.0, vSW.y) * (1.0 - smoothstep(1700.0, 1900.0, vSW.y)) * smoothstep(0.75, 0.9, vSN.y);
+        float hp = sNoise(vSW.xz * 0.02) * 0.6 + sNoise(vSW.xz * 0.11) * 0.4;   // patchy: blueberry red, heather rust, yellowing grass
+        diffuseColor.rgb = mix(diffuseColor.rgb, mix(vec3(0.3, 0.07, 0.035), vec3(0.32, 0.2, 0.06), smoothstep(0.35, 0.7, hp)), uFall * mG * 0.8); }` : ''}
       diffuseColor.rgb = mix(diffuseColor.rgb, snowC, snowA);
       ${mode === 'mountain' ? `// forest floor up close: needle litter, moss carpets and dark soil instead of lawn (below the alpine meadows)
       { float fw2 = fwidth(vSW.x) + fwidth(vSW.z), nearF = 1.0 - smoothstep(0.05, 0.5, fw2);
@@ -551,7 +592,7 @@ function townColor(x, z, h, c) {   // returns true if this spot is mapped town g
 // farmland: the Fraser Valley, Delta/Ladner, Pitt Meadows and the Saanich Peninsula
 const FARMS = [[49.00, 49.21, -122.75, -121.85, 45], [49.03, 49.12, -123.15, -122.95, 6], [49.19, 49.26, -122.72, -122.58, 12], [48.52, 48.66, -123.48, -123.35, 60]].map(([s, n, w, e, hmax]) => { const [x0, z1] = toXZ(s, w), [x1, z0] = toXZ(n, e); return { x0, z0, x1, z1, hmax }; });
 const FIELDS = [[0.09, 0.17, 0.04], [0.13, 0.2, 0.05], [0.2, 0.2, 0.07], [0.27, 0.22, 0.09], [0.17, 0.12, 0.06], [0.11, 0.15, 0.05], [0.24, 0.24, 0.1]].map(a => new THREE.Color(...a));
-const FOREST2 = new THREE.Color(0.075, 0.125, 0.045), YOUNG = new THREE.Color(0.12, 0.17, 0.06), MEADOW = new THREE.Color(0.17, 0.21, 0.085), DRYGRASS = new THREE.Color(0.24, 0.22, 0.12);
+const FOREST2 = new THREE.Color(0.075, 0.125, 0.045), YOUNG = new THREE.Color(0.12, 0.17, 0.06), MEADOW = new THREE.Color(0.12, 0.15, 0.065), DRYGRASS = new THREE.Color(0.2, 0.185, 0.105);   // olive heather, not lawn green (LIONS photos)
 function mountainColor(x, h, z, ny, c) {
   const n = vnoise(x * 0.01, z * 0.01), m = vnoise(x * 0.0023 + 7, z * 0.0023);
   const farm = h > 0.5 && FARMS.find(f => x > f.x0 && x < f.x1 && z > f.z0 && z < f.z1 && h < f.hmax);
@@ -772,6 +813,11 @@ export const _refl = REFL;   // for tests
 const UNION = { x0: Math.min(DEM_RECT.x0, DEM2_RECT.x0), z0: Math.min(DEM_RECT.z0, DEM2_RECT.z0), x1: Math.max(DEM_RECT.x1, DEM2_RECT.x1), z1: Math.max(DEM_RECT.z1, DEM2_RECT.z1) };
 export const WORLD = UNION;
 const CK = 3000, chunks = [], CHUNK_SHOW = 16000;
+// The North Shore mountain front (Cypress, the Lions, Grouse, Seymour) is the city's backdrop: its 200 m tiles always draw,
+// whatever the distance. Past 16 km the 800 m far mesh used to draw it, so from the city the Lions' detail patches poked out
+// of big flat slabs with cliff-edged cut-outs (2026-12-12, LIONS photo pass). Chunk CENTRES inside this rect (same test in the far shader).
+const KEEP = { x0: -12000, z0: -27000, x1: 14000, z1: -6000 };
+const keepChunk = (cx, cz) => cx > KEEP.x0 && cx < KEEP.x1 && cz > KEEP.z0 && cz < KEEP.z1;
 const chunkStepAt = (cx, cz) => inRect(DEM_RECT, cx, cz) || inRect(GARI_RECT, cx, cz, -1500) ? 20 : 50;   // Garibaldi has its own 20 m grid   // nearby terrain tiles (beyond: the far mesh)
 const terrainMat = addSnowShader(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, envMapIntensity: 0.4 }), 'mountain');
 // iconic peaks drawn at full detail from everywhere (the far terrain is only a 200 m grid, which shaves sharp
@@ -818,7 +864,7 @@ export function updateChunks(px, pz) {
       if (!c.fine && chunkBudget > 0) { chunkBudget--; c.fine = buildChunkMesh(c, c.step); scene.add(c.fine); }
       if (c.fine) { c.fine.visible = true; c.coarse.visible = false; }
     } else {
-      c.coarse.visible = d < CHUNK_SHOW;   // further out, the one big far-landscape mesh shows this ground
+      c.coarse.visible = d < CHUNK_SHOW || keepChunk(c.cx, c.cz);   // further out, the one big far-landscape mesh shows this ground
       if (c.fine) { if (d > 9000) { scene.remove(c.fine); c.fine.geometry.dispose(); c.fine = null; } else c.fine.visible = false; }
     }
   }
@@ -835,14 +881,14 @@ export function updateChunks(px, pz) {
 const JOF_U = { value: new THREE.Vector4(0, 0, 0, 0) };
 export const FAR_HOLE = { value: new THREE.Vector3(0, 0, 0) };   // x, z = centre, y = radius (0 = no hole)
 const farMat = addSnowShader(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, envMapIntensity: 0.3 }), 'mountain');
-{ const prev = farMat.onBeforeCompile; farMat.onBeforeCompile = sh => { prev(sh); sh.uniforms.uHole = FAR_HOLE; sh.uniforms.uJof = JOF_U; sh.uniforms.uUnion = { value: new THREE.Vector4(UNION.x0, UNION.z0, UNION.x0 + Math.ceil((UNION.x1 - UNION.x0) / CK) * CK, UNION.z0 + Math.ceil((UNION.z1 - UNION.z0) / CK) * CK) }; sh.uniforms.uCity = { value: new THREE.Vector4(CITY.x0, CITY.z0, CITY.x1, CITY.z1) };
-  sh.fragmentShader = 'uniform vec3 uHole; uniform vec4 uUnion; uniform vec4 uCity; uniform vec4 uJof;\n' + sh.fragmentShader.replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
+{ const prev = farMat.onBeforeCompile; farMat.onBeforeCompile = sh => { prev(sh); sh.uniforms.uHole = FAR_HOLE; sh.uniforms.uJof = JOF_U; sh.uniforms.uUnion = { value: new THREE.Vector4(UNION.x0, UNION.z0, UNION.x0 + Math.ceil((UNION.x1 - UNION.x0) / CK) * CK, UNION.z0 + Math.ceil((UNION.z1 - UNION.z0) / CK) * CK) }; sh.uniforms.uCity = { value: new THREE.Vector4(CITY.x0, CITY.z0, CITY.x1, CITY.z1) }; sh.uniforms.uKeep = { value: new THREE.Vector4(KEEP.x0, KEEP.z0, KEEP.x1, KEEP.z1) };
+  sh.fragmentShader = 'uniform vec3 uHole; uniform vec4 uUnion; uniform vec4 uCity; uniform vec4 uJof; uniform vec4 uKeep;\n' + sh.fragmentShader.replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
   if (uHole.y > 0.0 && distance(vSW.xz, uHole.xz) < uHole.y) discard;
   // nearby, the detailed terrain tiles (and the city ground) are drawn instead of this far mesh
   if (vSW.x > uCity.x && vSW.x < uCity.z && vSW.z > uCity.y && vSW.z < uCity.w) discard;
   if (uJof.z > uJof.x && vSW.x > uJof.x && vSW.x < uJof.z && vSW.z > uJof.y && vSW.z < uJof.w) discard;   // Joffre's own 20 m ground
   // exactly where a nearby terrain tile is shown (same 3 km grid + same distance rule as updateChunks), so the two never overlap
-  if (vSW.x > uUnion.x && vSW.x < uUnion.z && vSW.z > uUnion.y && vSW.z < uUnion.w) { vec2 cc = uUnion.xy + (floor((vSW.xz - uUnion.xy) / ${CK}.0) + 0.5) * ${CK}.0; vec2 dd = abs(cc - uHole.xz); if (max(dd.x, dd.y) < ${CHUNK_SHOW}.0) discard; }`); }; }
+  if (vSW.x > uUnion.x && vSW.x < uUnion.z && vSW.z > uUnion.y && vSW.z < uUnion.w) { vec2 cc = uUnion.xy + (floor((vSW.xz - uUnion.xy) / ${CK}.0) + 0.5) * ${CK}.0; vec2 dd = abs(cc - uHole.xz); if (max(dd.x, dd.y) < ${CHUNK_SHOW}.0) discard; if (cc.x > uKeep.x && cc.x < uKeep.z && cc.y > uKeep.y && cc.y < uKeep.w) discard; }`); }; }
 export let farMesh = null;
 function buildFar() {
   if (!D3) return;
